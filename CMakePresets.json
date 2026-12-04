@@ -1,0 +1,42 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+    "configurePresets": [
+        {
+            "name": "vs2022-x86",
+            "displayName": "SAVi - Visual Studio 2022 Win32",
+            "generator": "Visual Studio 17 2022",
+            "architecture": "Win32",
+            "binaryDir": "${sourceDir}/out/vs2022-x86"
+        },
+        {
+            "name": "vs2022-x86-checks",
+            "inherits": "vs2022-x86",
+            "binaryDir": "${sourceDir}/out/vs2022-x86-checks",
+            "cacheVariables": { "SAVI_BUILD_TESTS": "ON" }
+        },
+        {
+            "name": "vs2026-x86",
+            "displayName": "SAVi - Visual Studio 2026 Win32 (CMake 4.2+)",
+            "generator": "Visual Studio 18 2026",
+            "architecture": "Win32",
+            "binaryDir": "${sourceDir}/out/vs2026-x86"
+        },
+        {
+            "name": "vs2026-x86-checks",
+            "inherits": "vs2026-x86",
+            "binaryDir": "${sourceDir}/out/vs2026-x86-checks",
+            "cacheVariables": { "SAVI_BUILD_TESTS": "ON" }
+        }
+    ],
+    "buildPresets": [
+        { "name": "vs2022-release", "configurePreset": "vs2022-x86", "configuration": "Release" },
+        { "name": "vs2022-checks", "configurePreset": "vs2022-x86-checks", "configuration": "Release" },
+        { "name": "vs2026-release", "configurePreset": "vs2026-x86", "configuration": "Release" },
+        { "name": "vs2026-checks", "configurePreset": "vs2026-x86-checks", "configuration": "Release" }
+    ],
+    "testPresets": [
+        { "name": "vs2022-checks", "configurePreset": "vs2022-x86-checks", "configuration": "Release", "output": { "outputOnFailure": true } },
+        { "name": "vs2026-checks", "configurePreset": "vs2026-x86-checks", "configuration": "Release", "output": { "outputOnFailure": true } }
+    ]
+}

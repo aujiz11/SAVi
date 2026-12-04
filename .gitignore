@@ -1,0 +1,9 @@
+/out/
+/build/
+/CMakeUserPresets.json
+/.vs/
+*.asi
+*.exe
+*.pdb
+*.log
+*.dmp
