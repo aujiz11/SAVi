@@ -1,4 +1,5 @@
 #include "logger.hpp"
+#include "version.hpp"
 
 #include <windows.h>
 
@@ -131,7 +132,9 @@ bool initialize() noexcept {
         return false;
     }
 
-    write(Level::info, "Logger", "Session started - SAVi 0.1.0.");
+    std::array<char, 96> message{};
+    std::snprintf(message.data(), message.size(), "Session started - SAVi %s.", SAVi::version);
+    write(Level::info, "Logger", message.data());
     return true;
 }
 

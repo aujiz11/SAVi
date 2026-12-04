@@ -1,0 +1,7 @@
+#pragma once
+
+namespace SAVi {
+
+inline constexpr char version[] = "@PROJECT_VERSION@";
+
+} // namespace SAVi
