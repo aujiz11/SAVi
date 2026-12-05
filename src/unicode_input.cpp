@@ -288,7 +288,8 @@ static bool read_ime_string(HIMC context, DWORD kind, std::wstring& text) {
 }
 
 void Feature::observe_key(WPARAM message, const KBDLLHOOKSTRUCT& key) noexcept {
-    if (input_active() && GetForegroundWindow() == binding_.window) {
+    if (input_active() && state_.phase == Phase::editing && GetForegroundWindow() == binding_.window) 
+    {
         auto& input = state_;
         const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
         unsigned modifier = 0;
@@ -386,23 +387,63 @@ void Feature::input_error(const char* message) noexcept {
 
 bool Feature::input_active() noexcept {
     const auto& input = state_;
-    return binding_.thread_id.load(std::memory_order_acquire) == GetCurrentThreadId() && input.owns_draft && binding_.owner &&
+    return binding_.thread_id.load(std::memory_order_acquire) == GetCurrentThreadId() && input.phase != Phase::closed && binding_.owner &&
         Client::input_enabled(binding_.owner);
+}
+
+void Feature::block_input(const char* reason) noexcept {
+    auto& input = state_;
+    input.phase = Phase::blocked;
+    if (input.composing && binding_.window) {
+        if (const auto context = ImmGetContext(binding_.window)) {
+            ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            ImmReleaseContext(binding_.window, context);
+        }
+    }
+    input.buffer.cancel_edit();
+    input.replacement_pending = false;
+    input.composing = false;
+    input.composition.clear();
+    input.high_surrogate = 0;
+    input.dragging = false;
+    input.rendering_available = false;
+    input.layout.reset();
+    if (binding_.window && GetCapture() == binding_.window) {
+        ReleaseCapture();
+    }
+    if (input.keyboard_hook) {
+        stop_keyboard_observer(input.keyboard_hook);
+        input.keyboard_hook = nullptr;
+    }
+    input_error(reason);
 }
 
 bool Feature::project_input() noexcept {
     auto& input = state_;
     void* current = nullptr;
-    if (binding_.thread_id.load(std::memory_order_acquire) != GetCurrentThreadId() || !binding_.owner || !binding_.window || !input.keyboard_hook ||
-        !Client::owns_input_window(binding_) || !Client::read_input_edit(binding_.owner, current) || !current) {
-        input.projection_failed = true;
+    if (input.phase == Phase::blocked || input.phase == Phase::closed) {
+        return false;
+    }
+    if (binding_.thread_id.load(std::memory_order_acquire) != GetCurrentThreadId() || !binding_.owner || !binding_.window || !binding_.previous) {
+        block_input("Input window binding unavailable, draft retained and sending blocked.");
+        return false;
+    }
+    if (!Client::owns_input_window(binding_)) {
+        chain_error();
+        return false;
+    }
+    if (!input.keyboard_hook) {
+        block_input("Input keyboard observer unavailable, draft retained and sending blocked.");
+        return false;
+    }
+    if (!Client::read_input_edit(binding_.owner, current) || !current) {
+        block_input("Input edit control unavailable, draft retained and sending blocked.");
         return false;
     }
     binding_.edit = current;
     const bool written = Client::project_input(session_, binding_, input.buffer.text(), input.buffer.caret(), input.buffer.anchor());
-    input.projection_failed = !written;
     if (!written) {
-        input_error("Input control unavailable, draft retained and sending blocked.");
+        block_input("Input projection failed, draft retained and sending blocked.");
     }
     input.layout.reset();
     return written;
@@ -514,17 +555,40 @@ void Feature::input_ime_composition(HWND window, LPARAM flags) {
 
 void Feature::submit_input(void* owner) {
     auto& input = state_;
-    if (!input_active() || owner != binding_.owner || input.composing || input.block_enter || input.high_surrogate) {
-        input_error("Input is not ready to send, draft retained.");
+    if (!input_active() || owner != binding_.owner) {
+        input_error("Input session is closed or unavailable, draft retained.");
+        return;
+    }
+    if (input.phase != Phase::editing) {
+        if (!input.error.empty()) {
+            input_error(input.error.c_str());
+        } else {
+            input_error("Unicode input preparation is incomplete, draft retained.");
+        }
+        return;
+    }
+    if (input.composing || input.block_enter || input.high_surrogate) {
+        input_error("Input composition or Unicode scalar is incomplete, draft retained.");
+        return;
+    }
+    if (!binding_.window || !binding_.previous) {
+        block_input("Input window binding unavailable, draft retained and sending blocked.");
+        return;
+    }
+    if (!Client::owns_input_window(binding_)) {
+        chain_error();
+        return;
+    }
+    if (!input.keyboard_hook) {
+        block_input("Input keyboard observer unavailable, draft retained and sending blocked.");
         return;
     }
     if (input.buffer.text().empty()) {
         Client::close_input(owner);
         return;
     }
-    if (input.projection_failed || !input.rendering_available || rendering_.device_is_lost.load(std::memory_order_acquire) || !binding_.window ||
-        !Client::owns_input_window(binding_)) {
-        input_error("Input is not ready to send, draft retained.");
+    if (!input.rendering_available || rendering_.device_is_lost.load(std::memory_order_acquire)) {
+        input_error("Input renderer is unavailable, draft retained and sending blocked.");
         return;
     }
     auto encoded = Unicode::encode_text(input.buffer.text(), byte_limit);
@@ -555,6 +619,27 @@ bool Feature::handle_input_message(HWND window, UINT message, WPARAM wparam, LPA
     auto& input = state_;
     if (!input_active()) {
         return false;
+    }
+    if (input.phase == Phase::editing && !Client::owns_input_window(binding_)) {
+        chain_error();
+    }
+    if (input.phase != Phase::editing) {
+        result = 0;
+        if ((message == WM_KEYUP || message == WM_CHAR) && wparam == VK_ESCAPE) {
+            Client::close_input(binding_.owner);
+            return true;
+        }
+        if (message == WM_KEYUP && wparam == VK_RETURN) {
+            submit_input(binding_.owner);
+            return true;
+        }
+        if (message == WM_UNICHAR && wparam == UNICODE_NOCHAR) {
+            result = TRUE;
+        }
+        // Keep the retained draft read-only, never let the native edit consume
+        // text/recall events while Unicode capture or projection is unavailable
+        return message == WM_CHAR || message == WM_UNICHAR || message == WM_IME_CHAR || message == WM_IME_STARTCOMPOSITION || message == WM_IME_COMPOSITION ||
+            message == WM_IME_ENDCOMPOSITION || message == WM_PASTE || message == WM_CUT || message == WM_CLEAR || message == WM_KEYDOWN || message == WM_KEYUP;
     }
     if (message == WM_UNICHAR && wparam == UNICODE_NOCHAR) {
         result = TRUE;
@@ -747,65 +832,73 @@ bool Feature::handle_input_message(HWND window, UINT message, WPARAM wparam, LPA
     }
 }
 
-bool Feature::attach_input_window(void*) noexcept {
-    bool attached = false;
-    if (!Client::attach_input_window(session_, binding_, attached)) 
-    {
+bool Feature::prepare_input() noexcept {
+    if (!Client::read_input_edit(binding_.owner, binding_.edit) || !binding_.edit) {
+        block_input("Input edit control unavailable, draft retained and sending blocked.");
         return false;
     }
-    
-    if (state_.keyboard_hook) 
-    {
+    const auto attachment = Client::attach_input_window(session_, binding_);
+    if (!attachment.ready()) {
+        if (attachment.error) {
+            Logger::write_code(Logger::Level::warning, "Input", attachment.reason(), attachment.error);
+        }
+        block_input(attachment.reason());
+        return false;
+    }
+    if (state_.keyboard_hook) {
         stop_keyboard_observer(state_.keyboard_hook);
         state_.keyboard_hook = nullptr;
     }
-
+    SetLastError(ERROR_SUCCESS);
     state_.keyboard_hook = start_keyboard_observer(*this);
-
-    if (!state_.keyboard_hook) 
-    {
-        if (attached) 
-        {
-            Client::rollback_input_window(binding_);
+    if (!state_.keyboard_hook) {
+        Logger::write_code(Logger::Level::warning, "Input", "Keyboard observer registration failed.", GetLastError());
+        block_input("Input keyboard observer unavailable, draft retained and sending blocked.");
+    } else if (project_input()) {
+        state_.phase = Phase::editing;
+        state_.error.clear();
+        state_.error_until = 0;
+        if (attachment.state == Client::InputAttachState::attached) {
+            Logger::write(Logger::Level::info, "Input", "Unicode window procedure installed above the verified input chain.");
         }
-        return false;
+        return true;
     }
-
-    if (attached) 
-    {
-        Logger::write(Logger::Level::info, "Input", "Unicode window procedure installed above verified DL-R1 input procedure.");
+    if (attachment.state == Client::InputAttachState::attached) {
+        if (!Client::rollback_input_window(binding_)) {
+            Logger::write(Logger::Level::error, "Input", "Input preparation failed, live window binding retained for safe forwarding.");
+        }
     }
-    return true;
+    return false;
 }
+
 void Feature::open(void* owner) noexcept {
     auto& input = state_;
     if (!rendering_.claim_thread()) {
+        Logger::write(Logger::Level::warning, "Input", "Input open outside the render thread rejected, draft retained.");
         return;
     }
-
-    binding_.thread_id = GetCurrentThreadId();
+    const auto thread = binding_.thread_id.load(std::memory_order_acquire);
+    if (thread && thread != GetCurrentThreadId()) {
+        Logger::write(Logger::Level::warning, "Input", "Input open outside the bound window thread rejected, draft retained.");
+        return;
+    }
+    binding_.thread_id.store(GetCurrentThreadId(), std::memory_order_release);
     binding_.owner = owner;
-    input.owns_draft = true;
+    input.phase = Phase::opening;
     input.buffer.finish_edit();
     input.injected_backspace = false;
     input.hardware_backspace = false;
     input.replacement_pending = false;
     input.modifiers = ((GetAsyncKeyState(VK_LCONTROL) & 0x8000) ? 1u : 0u) | ((GetAsyncKeyState(VK_RCONTROL) & 0x8000) ? 2u : 0u) |
         ((GetAsyncKeyState(VK_LMENU) & 0x8000) ? 8u : 0u) | ((GetAsyncKeyState(VK_RMENU) & 0x8000) ? 16u : 0u);
-    
     input.rendering_available = false;
     input.composing = false;
     input.block_enter = false;
     input.high_surrogate = 0;
     input.composition.clear();
-    
-    if (!Client::read_input_edit(owner, binding_.edit) || !attach_input_window(owner)) {
-        input.projection_failed = true;
-        input_error("Unicode input window is unavailable or modified, draft retained and sending blocked.");
+    if (!prepare_input()) {
         return;
     }
-
-    project_input();
     DefWindowProcW(binding_.window, WM_IME_SETCONTEXT, TRUE, ISC_SHOWUIALL & ~static_cast<LPARAM>(ISC_SHOWUICOMPOSITIONWINDOW));
 }
 
@@ -844,6 +937,8 @@ void Feature::close(void* owner) noexcept {
             stop_keyboard_observer(input.keyboard_hook);
             input.keyboard_hook = nullptr;
         }
+        input.phase = Phase::closed;
+        input.rendering_available = false;
     }
 }
 
@@ -863,6 +958,9 @@ void Feature::process(void* owner) noexcept {
 bool Feature::recall(void* owner, bool backward) noexcept {
     if (!input_active() || owner != binding_.owner) {
         return false;
+    }
+    if (state_.phase != Phase::editing) {
+        return true;
     }
     try {
         state_.buffer.recall(backward);
@@ -895,10 +993,18 @@ void Feature::destroyed() noexcept {
         stop_keyboard_observer(state_.keyboard_hook);
         state_.keyboard_hook = nullptr;
     }
+    state_.buffer.cancel_edit();
+    state_.phase = Phase::closed;
+    state_.rendering_available = false;
+    state_.composing = false;
+    state_.composition.clear();
+    state_.dragging = false;
+    state_.replacement_pending = false;
+    state_.high_surrogate = 0;
+    state_.layout.reset();
 }
 void Feature::chain_error() noexcept {
-    input_error("Window procedure chain changed, Unicode draft retained.");
-    state_.projection_failed = true;
+    block_input("Input window procedure chain changed, draft retained and sending blocked.");
 }
 
 // Layout, caret and selection
@@ -1021,12 +1127,12 @@ bool Feature::draw_input(void* edit, IDirect3DDevice9* device, float elapsed) {
     
     if (!input.rendering_available) {
         input_error("Unicode input drawing unavailable, draft retained.");
-    } else {
+    } else if (input.phase == Phase::editing) {
         static Logger::OnceNotice rendered;
         rendered.write(Logger::Level::info, "Input", "Unicode input rendered with shared DirectWrite caret and hit testing.");
     }
-    
-    if (const auto context_handle = ImmGetContext(binding_.window)) {
+
+    if (const auto context_handle = binding_.window ? ImmGetContext(binding_.window) : nullptr) {
         CANDIDATEFORM candidate{0, CFS_EXCLUDE, {caret_x, caret_y + static_cast<LONG>(caret.height)}, caret_rect};
         ImmSetCandidateWindow(context_handle, &candidate);
         COMPOSITIONFORM composition{CFS_POINT, {caret_x, caret_y}, clip};
@@ -1034,7 +1140,7 @@ bool Feature::draw_input(void* edit, IDirect3DDevice9* device, float elapsed) {
         ImmReleaseContext(binding_.window, context_handle);
     }
 
-    if (!input.error.empty() && GetTickCount64() < input.error_until) {
+    if (!input.error.empty() && (input.phase == Phase::blocked || GetTickCount64() < input.error_until)) {
         auto status = Unicode::decode_text(input.error, 0xffffcc66, 512);
         auto style = context.style;
         style.hit_testing = false;
@@ -1045,6 +1151,7 @@ bool Feature::draw_input(void* edit, IDirect3DDevice9* device, float elapsed) {
         const RECT status_clip{clip.left, clip.bottom, clip.right, clip.bottom + 30};
         rendering_.renderer.draw_screen(status_draw, device, static_cast<float>(clip.left), static_cast<float>(clip.bottom), status_clip, {}, nullptr);
     }
+    input.rendering_available &= input.phase == Phase::editing;
     return true;
 }
 
@@ -1056,7 +1163,13 @@ bool Feature::render(void* edit, IDirect3DDevice9* device, float elapsed) noexce
     }
 
     try {
-        if (edit != binding_.edit && !project_input()) {
+        if (state_.phase == Phase::editing && !Client::owns_input_window(binding_)) {
+            chain_error();
+        }
+        if (state_.phase == Phase::opening) {
+            return false;
+        }
+        if (state_.phase == Phase::editing && edit != binding_.edit && !project_input()) {
             return false;
         }
         if (draw_input(edit, device, elapsed)) {

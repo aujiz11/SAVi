@@ -3,6 +3,10 @@
 #include "text.hpp"
 #include <array>
 
+namespace SAVi::Fixtures {
+    struct InputAccess;
+}
+
 namespace SAVi::UnicodeInput {
 
 using Unicode::TextStatus;
@@ -71,10 +75,18 @@ public:
     void observe_key(WPARAM message, const KBDLLHOOKSTRUCT& key) noexcept;
 
 private:
+friend struct SAVi::Fixtures::InputAccess;
+
+enum class Phase {
+    closed,
+    opening,
+    editing,
+    blocked
+};
+
     struct State {
         InputBuffer buffer{byte_limit};
-        bool owns_draft = false;
-        bool projection_failed = false;
+        Phase phase = Phase::closed;
         bool rendering_available = false;
         bool composing = false;
         bool block_enter = false;
@@ -98,13 +110,14 @@ private:
 
     bool input_active() noexcept;
     void input_error(const char* message) noexcept;
+    void block_input(const char* reason) noexcept;
+    bool prepare_input() noexcept;
     bool project_input() noexcept;
     bool replace_input(std::wstring_view text) noexcept;
     void input_character(std::uint32_t scalar) noexcept;
     void input_ime_composition(HWND window, LPARAM flags);
     void submit_input(void* owner);
     bool handle_input_message(HWND window, UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result);
-    bool attach_input_window(void* owner) noexcept;
     void input_click(LPARAM position, bool extend) noexcept;
     bool copy_input_selection(HWND window) noexcept;
     Unicode::StyledText input_display_text(std::size_t& caret);

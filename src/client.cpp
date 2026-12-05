@@ -133,6 +133,8 @@ inline constexpr std::uintptr_t chat_message_rva = 0x67be0;
 inline constexpr std::uintptr_t chat_prepare_rva = 0xb5c40;
 inline constexpr std::uintptr_t default_command_rva = 0x67f50;
 inline constexpr std::uintptr_t native_window_proc_rva = 0x610d0;
+inline constexpr std::uintptr_t audio_window_proc_rva = 0x69f00;
+inline constexpr std::uintptr_t audio_previous_proc_rva = 0x65ca20;
 inline constexpr std::uintptr_t edit_buffer_offset = 0x4d;
 inline constexpr std::uintptr_t edit_caret_offset = 0x119;
 inline constexpr std::uintptr_t edit_anchor_offset = 0x11e;
@@ -142,6 +144,7 @@ struct NativeSite {
     std::array<unsigned char, 8> bytes;
 };
 inline constexpr std::array input_sites = {
+    NativeSite{native_window_proc_rva + 5, {0x83, 0xec, 0x10, 0x83, 0xf8, 0x0a, 0x76, 0x08}},
     NativeSite{input_open_rva, {0x83, 0xec, 0x10, 0x56, 0x8b, 0xf1, 0x8b, 0x86}},
     NativeSite{input_close_rva, {0x56, 0x8b, 0xf1, 0x8b, 0x86, 0xe0, 0x14, 0x00}},
     NativeSite{input_process_rva, {0x81, 0xec, 0x88, 0x00, 0x00, 0x00, 0x56, 0x8b}},
@@ -222,7 +225,7 @@ struct HookBinding {
     void* target = nullptr;
 };
 struct HookSet {
-    std::array<HookBinding, 18> entries{};
+    std::array<HookBinding, 19> entries{};
     std::size_t count = 0;
     bool create(Session& session, HookBinding hook);
     void rollback(Session& session, std::size_t start) noexcept;
@@ -765,6 +768,94 @@ using NativeDispatchMessage = LRESULT(WINAPI*)(const MSG*);
 static NativePeekMessage original_peek_message = nullptr;
 static NativeDispatchMessage original_dispatch_message = nullptr;
 static LRESULT CALLBACK input_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept;
+static WNDPROC original_native_window_proc = nullptr;
+
+struct InputChainProbe {
+    HWND window;
+    unsigned visits = 0;
+};
+
+static thread_local InputChainProbe* active_input_probe = nullptr;
+static constexpr WPARAM input_probe_marker = 0x53415649;
+static HMODULE pinned_audio_module = nullptr;
+
+static LRESULT CALLBACK native_input_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept {
+    if (active_input_probe && active_input_probe->window == window && message == WM_NULL && wparam == input_probe_marker && lparam == 0) 
+    {
+        if (active_input_probe->visits++ != 0) 
+        {
+            return 0;
+        }
+    }
+    return original_native_window_proc(window, message, wparam, lparam);
+}
+
+static bool probe_input_chain(HWND window, WNDPROC predecessor) noexcept {
+    InputChainProbe probe{window};
+    struct ProbeScope {
+        InputChainProbe* previous = active_input_probe;
+        explicit ProbeScope(InputChainProbe& probe) noexcept {
+            active_input_probe = &probe;
+        }
+        ~ProbeScope() noexcept {
+            active_input_probe = previous;
+        }
+    } scope(probe);
+    try {
+        CallWindowProcW(predecessor, window, WM_NULL, input_probe_marker, 0);
+        return probe.visits == 1;
+    } catch (...) {
+        return false;
+    }
+}
+
+static bool audio_sites_match(HMODULE module) noexcept {
+    const auto base = reinterpret_cast<std::uintptr_t>(module);
+    std::array<unsigned char, 24> entry{0x6a, 0xff, 0x68, 0, 0, 0, 0, 0x64, 0xa1, 0, 0, 0, 0, 0x50, 0x81, 0xec, 0xe4, 0x03, 0, 0, 0x53, 0x55, 0x56, 0x57};
+    const auto handler = base + 0xdc1d8;
+    std::memcpy(entry.data() + 3, &handler, sizeof(handler));
+    std::array<unsigned char, 30> forwarding{
+        0x8b, 0xac, 0x24, 0x10, 0x04, 0, 0, 0x8b, 0x84, 0x24, 0x08, 0x04, 0, 0, 0x8b, 0x0d, 0, 0, 0, 0, 0x57, 0x55, 0x53, 0x50, 0x51, 0xe9, 0x3a, 0x17, 0, 0};
+    const auto previous = base + audio_previous_proc_rva;
+    std::memcpy(forwarding.data() + 16, &previous, sizeof(previous));
+    return matches_live_bytes(module, audio_window_proc_rva, entry) && matches_live_bytes(module, 0x69f5b, forwarding) &&
+        matches_live_bytes(module, 0x6b6b3, std::array<unsigned char, 6>{0xe8, 0xa2, 0xfa, 0x64, 0, 0xc3}) &&
+        matches_live_bytes(module, 0x6b6d2, std::array<unsigned char, 3>{0xc2, 0x10, 0});
+}
+
+static bool audio_chain_unchanged(const InputBinding& binding) noexcept {
+    WNDPROC current = nullptr;
+    return binding.chain_module == pinned_audio_module && binding.downstream && read_native_field(binding.chain_module, audio_previous_proc_rva, current) &&
+        current == binding.downstream;
+}
+
+static bool verify_audio_chain(HWND window, WNDPROC predecessor, HMODULE& module, WNDPROC& downstream) noexcept {
+    ModuleReference reference;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(predecessor), &reference.module) ||
+        reinterpret_cast<std::uintptr_t>(predecessor) != reinterpret_cast<std::uintptr_t>(reference.module) + audio_window_proc_rva) {
+        return false;
+    }
+    if (reference.module != pinned_audio_module && !file_hash_matches(reference.module, "402a2b8add67bd18c5922c5aa3d552e737fe6c6903e4b2868728ad6de1d239f4")) {
+        return false;
+    }
+    if (!audio_sites_match(reference.module) || !read_native_field(reference.module, audio_previous_proc_rva, downstream) || !downstream ||
+        downstream == predecessor || downstream == &input_window_proc || !probe_input_chain(window, predecessor)) {
+        return false;
+    }
+    WNDPROC after = nullptr;
+    if (!read_native_field(reference.module, audio_previous_proc_rva, after) || after != downstream) {
+        return false;
+    }
+    if (reference.module != pinned_audio_module) {
+        HMODULE pinned = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(predecessor), &pinned)) {
+            return false;
+        }
+        pinned_audio_module = pinned;
+    }
+    module = reference.module;
+    return true;
+}
 
 static BOOL WINAPI input_peek_message(LPMSG message, HWND window, UINT first, UINT last, UINT flags) noexcept {
     const auto& input = active_session->input_binding;
@@ -790,9 +881,18 @@ static LRESULT WINAPI input_dispatch_message(const MSG* message) noexcept {
 static LRESULT CALLBACK input_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept {
     auto& session = *active_session;
     auto& binding = session.input_binding;
-    const auto previous = binding.previous;
+    const bool changed_chain = binding.chain_module && !audio_chain_unchanged(binding);
+    const auto previous = changed_chain ? binding.downstream : binding.previous;
+    if (changed_chain && session.input && message != WM_NCDESTROY) 
+    {
+        session.input->chain_error();
+    }
+
     LRESULT result = 0;
-    if (session.input && session.input->message(window, message, wparam, lparam, result)) {
+    // Destruction must reach the predecessor and release the binding even if a
+    // feature would otherwise consume this message. Snapshot before reentrancy.
+    if (message != WM_NCDESTROY && session.input && session.input->message(window, message, wparam, lparam, result)) 
+    {
         return result;
     }
     result = previous ? CallWindowProcW(previous, window, message, wparam, lparam) : DefWindowProcW(window, message, wparam, lparam);
@@ -802,13 +902,19 @@ static LRESULT CALLBACK input_window_proc(HWND window, UINT message, WPARAM wpar
         }
         binding.window = nullptr;
         binding.previous = nullptr;
+        binding.restore = nullptr;
+        binding.restore_unicode = false;
+        binding.chain_module = nullptr;
+        binding.downstream = nullptr;
         binding.edit = nullptr;
         binding.owner = nullptr;
+        binding.thread_id.store(0, std::memory_order_release);
     }
     return result;
 }
 bool owns_input_window(const InputBinding& binding) noexcept {
-    return binding.window && reinterpret_cast<WNDPROC>(GetWindowLongPtrW(binding.window, GWLP_WNDPROC)) == &input_window_proc;
+    return binding.window && reinterpret_cast<WNDPROC>(GetWindowLongPtrW(binding.window, GWLP_WNDPROC)) == &input_window_proc &&
+        (!binding.chain_module || audio_chain_unchanged(binding));
 }
 bool input_enabled(void* owner) noexcept {
     BOOL enabled = FALSE;
@@ -817,35 +923,166 @@ bool input_enabled(void* owner) noexcept {
 bool read_input_edit(void* owner, void*& edit) noexcept {
     return read_native_field(owner, offsetof(SAMP::CInput, m_pEditbox), edit);
 }
-bool attach_input_window(Session& session, InputBinding& input, bool& attached) noexcept {
+bool InputAttachResult::ready() const noexcept {
+    return state == InputAttachState::attached || state == InputAttachState::already_attached;
+}
+
+const char* InputAttachResult::reason() const noexcept {
+    switch (state) 
+    {
+        case InputAttachState::attached:
+            return "Unicode window procedure attached.";
+        case InputAttachState::already_attached:
+            return "Unicode window procedure reused.";
+        case InputAttachState::wrong_thread:
+            return "Input window belongs to another thread or process, draft retained.";
+        case InputAttachState::unexpected_procedure:
+            return "Input window procedure is not verified DL-R1 in either A/W representation, draft retained.";
+        case InputAttachState::unverified_chain:
+            return "Input predecessor chain could not be verified against DL-R1, draft retained.";
+        case InputAttachState::chain_changed:
+            return "Input window procedure chain changed, draft retained.";
+        case InputAttachState::win32_failure:
+            return "Input window procedure could not be installed, draft retained.";
+        default:
+            return "Input device or window is unavailable, draft retained.";
+    }
+}
+
+InputAttachResult attach_input_window(Session& session, InputBinding& input) noexcept {
     IDirect3DDevice9* device = nullptr;
     D3DDEVICE_CREATION_PARAMETERS parameters{};
-    if (!read_native_field(input.owner, offsetof(SAMP::CInput, m_pDevice), device) || !device || FAILED(device->GetCreationParameters(&parameters)) ||
-        GetWindowThreadProcessId(parameters.hFocusWindow, nullptr) != GetCurrentThreadId()) {
-        return false;
+
+    if (!read_native_field(input.owner, offsetof(SAMP::CInput, m_pDevice), device) || !device) 
+    {
+        return {};
     }
+
+    const auto result = device->GetCreationParameters(&parameters);
+    if (FAILED(result)) 
+    {
+        return {InputAttachState::unavailable, static_cast<DWORD>(result)};
+    }
+
     const auto window = parameters.hFocusWindow;
-    attached = false;
-    if (input.window == window && input.previous) {
-        return owns_input_window(input);
+    const auto native = reinterpret_cast<WNDPROC>(session.module_base + native_window_proc_rva);
+    auto attachment = attach_input_window(input, window, native);
+
+    if (attachment.state != InputAttachState::unexpected_procedure) 
+    {
+        return attachment;
     }
-    if (input.window || static_cast<std::uintptr_t>(GetWindowLongPtrA(window, GWLP_WNDPROC)) != session.module_base + native_window_proc_rva) {
-        return false;
+
+    const auto predecessor = reinterpret_cast<WNDPROC>(GetWindowLongPtrW(window, GWLP_WNDPROC));
+    HMODULE module = nullptr;
+    WNDPROC downstream = nullptr;
+
+    if (!verify_audio_chain(window, predecessor, module, downstream)) 
+    {
+        return {InputAttachState::unverified_chain};
+    }
+
+    attachment = attach_input_window(input, window, predecessor);
+
+    if (attachment.ready()) 
+    {
+        input.chain_module = module;
+        input.downstream = downstream;
+        Logger::write(Logger::Level::info, "Input", "Verified audio.dll predecessor, live forwarding reaches the identified DL-R1 window procedure.");
+    }
+    return attachment;
+}
+
+InputAttachResult attach_input_window(InputBinding& input, HWND window, WNDPROC expected) noexcept {
+    DWORD process = 0;
+    SetLastError(ERROR_SUCCESS);
+    const auto thread = GetWindowThreadProcessId(window, &process);
+    const auto window_error = GetLastError();
+    if (!thread) {
+        return {InputAttachState::unavailable, window_error};
+    }
+    if (thread != GetCurrentThreadId() || process != GetCurrentProcessId()) {
+        return {InputAttachState::wrong_thread};
+    }
+    if (input.window == window && input.previous) {
+        return {owns_input_window(input) ? InputAttachState::already_attached : InputAttachState::chain_changed};
+    }
+    if (input.window) {
+        return {InputAttachState::chain_changed};
+    }
+
+    const bool unicode = IsWindowUnicode(window) != FALSE;
+    SetLastError(ERROR_SUCCESS);
+    const auto ansi = GetWindowLongPtrA(window, GWLP_WNDPROC);
+    const auto ansi_error = GetLastError();
+    SetLastError(ERROR_SUCCESS);
+    const auto wide = GetWindowLongPtrW(window, GWLP_WNDPROC);
+    const auto wide_error = GetLastError();
+    char message[384]{};
+    std::snprintf(
+        message,
+        sizeof(message),
+        "Window attachment probe, hwnd=%p, pid=%lu, tid=%lu, unicode=%u, proc_a=%p, error_a=%lu, proc_w=%p, error_w=%lu, expected=%p.",
+        static_cast<void*>(window),
+        static_cast<unsigned long>(process),
+        static_cast<unsigned long>(thread),
+        static_cast<unsigned>(unicode),
+        reinterpret_cast<void*>(ansi),
+        static_cast<unsigned long>(ansi_error),
+        reinterpret_cast<void*>(wide),
+        static_cast<unsigned long>(wide_error),
+        reinterpret_cast<void*>(expected));
+    Logger::write(Logger::Level::info, "Input", message);
+    if (!ansi || !wide) 
+    {
+        return {InputAttachState::win32_failure, !ansi ? ansi_error : wide_error};
+    }
+
+    // A/W getters can return opaque call-procedure handles. Only a direct match
+    // proves the expected native predecessor, never dereference or invoke a
+    // cookie directly. CallWindowProcW handles the exact saved predecessor
+    if (!expected || expected == &input_window_proc || (ansi != reinterpret_cast<LONG_PTR>(expected) && wide != reinterpret_cast<LONG_PTR>(expected))) 
+    {
+        return {InputAttachState::unexpected_procedure};
     }
     SetLastError(ERROR_SUCCESS);
     const auto previous = SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&input_window_proc));
+    const auto error = GetLastError();
     if (!previous) {
-        return false;
+        return {InputAttachState::win32_failure, error};
     }
     input.window = window;
     input.previous = reinterpret_cast<WNDPROC>(previous);
-    attached = true;
-    return true;
+    input.restore = reinterpret_cast<WNDPROC>(unicode ? wide : ansi);
+    input.restore_unicode = unicode;
+    return {InputAttachState::attached};
 }
-void rollback_input_window(InputBinding& input) noexcept {
-    SetWindowLongPtrW(input.window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(input.previous));
+
+bool rollback_input_window(InputBinding& input) noexcept {
+    if (!input.window) {
+        return true;
+    }
+    if (input.thread_id.load(std::memory_order_acquire) != GetCurrentThreadId() || !owns_input_window(input) || !input.restore) {
+        Logger::write(Logger::Level::warning, "Input", "Window rollback rejected, binding retained because SAVi does not own the current procedure.");
+        return false;
+    }
+    SetLastError(ERROR_SUCCESS);
+    const auto restored = input.restore_unicode ? SetWindowLongPtrW(input.window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(input.restore)) :
+                                                  SetWindowLongPtrA(input.window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(input.restore));
+    const auto error = GetLastError();
+    if (!restored) 
+    {
+        Logger::write_code(Logger::Level::error, "Input", "Window rollback failed, binding retained.", error);
+        return false;
+    }
+
     input.window = nullptr;
     input.previous = nullptr;
+    input.restore = nullptr;
+    input.restore_unicode = false;
+    input.chain_module = nullptr;
+    input.downstream = nullptr;
+    return true;
 }
 bool project_input(const Session& session, InputBinding& binding, const std::wstring& text, std::size_t caret, std::size_t anchor) noexcept {
     const auto set_wide = reinterpret_cast<NativeSetWide>(session.module_base + edit_set_wide_rva);
@@ -1044,6 +1281,7 @@ void register_input_hooks(Session& candidate, HookSet& hooks) {
     }
     const auto input_start = hooks.count;
     const std::array input_hooks = {
+        HookBinding{native_window_proc_rva, reinterpret_cast<void*>(&native_input_window_proc), reinterpret_cast<void**>(&original_native_window_proc)},
         HookBinding{input_open_rva, reinterpret_cast<void*>(&input_open_hook), reinterpret_cast<void**>(&original_input_open)},
         HookBinding{input_close_rva, reinterpret_cast<void*>(&input_close_hook), reinterpret_cast<void**>(&original_input_close)},
         HookBinding{input_process_rva, reinterpret_cast<void*>(&input_process_hook), reinterpret_cast<void**>(&original_input_process)},
@@ -1282,6 +1520,10 @@ bool install(Session& session) noexcept {
             const auto netgame_address = reinterpret_cast<std::uintptr_t>(reference.module) + 0x2aca24;
             std::memcpy(default_bytes.data() + 1, &netgame_address, sizeof(netgame_address));
             candidate->features.input &= matches_live_bytes(reference.module, default_command_rva, default_bytes);
+            std::array<unsigned char, 8> window_bytes{0xa1, 0, 0, 0, 0, 0x83, 0xec, 0x10};
+            const auto state_address = reinterpret_cast<std::uintptr_t>(reference.module) + 0x2aca60;
+            std::memcpy(window_bytes.data() + 1, &state_address, sizeof(state_address));
+            candidate->features.input &= matches_live_bytes(reference.module, native_window_proc_rva, window_bytes);
         }
         candidate->long_messages = candidate->features.chat &&
             matches_live_bytes(reference.module, chat_message_rva, std::array<unsigned char, 8>{0x56, 0x8b, 0x74, 0x24, 0x0c, 0x8b, 0xc6, 0x57}) &&
@@ -1345,3 +1587,26 @@ bool install(Session& session) noexcept {
 }
 
 } // namespace SAVi::Client
+
+#if defined(SAVI_BUILD_TESTS)
+namespace SAVi::Fixtures {
+Client::Session* exchange_input_session(Client::Session* session) noexcept {
+    auto* previous = Client::active_session;
+    Client::active_session = session;
+    return previous;
+}
+bool verify_input_chain_for_fixture(HWND window, WNDPROC predecessor, WNDPROC native) noexcept {
+    const auto saved = Client::original_native_window_proc;
+    auto* target = reinterpret_cast<void*>(native);
+    if (MH_CreateHook(target, reinterpret_cast<void*>(&Client::native_input_window_proc), reinterpret_cast<void**>(&Client::original_native_window_proc)) !=
+        MH_OK) {
+        return false;
+    }
+    const bool enabled = MH_EnableHook(target) == MH_OK;
+    const bool verified = enabled && Client::probe_input_chain(window, predecessor);
+    MH_RemoveHook(target);
+    Client::original_native_window_proc = saved;
+    return verified;
+}
+} // namespace SAVi::Fixtures
+#endif

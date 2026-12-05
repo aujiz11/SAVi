@@ -122,7 +122,29 @@ struct InputBinding {
     void* edit = nullptr;
     HWND window = nullptr;
     WNDPROC previous = nullptr;
+    WNDPROC restore = nullptr;
+    bool restore_unicode = false;
+    HMODULE chain_module = nullptr;
+    WNDPROC downstream = nullptr;
     std::atomic<DWORD> thread_id{0};
+};
+
+enum class InputAttachState {
+    attached,
+    already_attached,
+    unavailable,
+    wrong_thread,
+    unexpected_procedure,
+    unverified_chain,
+    chain_changed,
+    win32_failure
+};
+
+struct InputAttachResult {
+    InputAttachState state = InputAttachState::unavailable;
+    DWORD error = ERROR_SUCCESS;
+    bool ready() const noexcept;
+    const char* reason() const noexcept;
 };
 
 struct InputRenderContext {
@@ -135,8 +157,9 @@ struct InputRenderContext {
 bool input_enabled(void* owner) noexcept;
 bool read_input_edit(void* owner, void*& edit) noexcept;
 bool owns_input_window(const InputBinding& binding) noexcept;
-bool attach_input_window(Session& session, InputBinding& binding, bool& attached) noexcept;
-void rollback_input_window(InputBinding& binding) noexcept;
+InputAttachResult attach_input_window(Session& session, InputBinding& binding) noexcept;
+InputAttachResult attach_input_window(InputBinding& binding, HWND window, WNDPROC expected) noexcept;
+bool rollback_input_window(InputBinding& binding) noexcept;
 bool project_input(const Session& session, InputBinding& binding, const std::wstring& text, std::size_t caret, std::size_t anchor) noexcept;
 void close_input(void* owner);
 void scroll_chat_to_bottom();
