@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "common/scope_exit.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -404,16 +405,27 @@ Renderer::UploadedText Renderer::upload(const StyledText& text, const TextStyle&
         return {};
     }
     D3DLOCKED_RECT locked{};
-    if (!renderer_call_succeeded(texture->LockRect(0, &locked, nullptr, 0), "IDirect3DTexture9::LockRect", upload_notice_)) {
+
+    if (!renderer_call_succeeded(texture->LockRect(0, &locked, nullptr, 0), "IDirect3DTexture9::LockRect", upload_notice_)) 
+    {
         return {};
     }
+
+    Common::ScopeExit unlock_texture([&texture]() noexcept {
+        texture->UnlockRect(0);
+    });
+
     if (!locked.pBits || locked.Pitch < static_cast<INT>(prepared->width * 4)) {
         upload_notice_.write(Logger::Level::warning, "Renderer", "Locked texture has invalid pixels or pitch, upload skipped.");
-        texture->UnlockRect(0);
         return {};
     }
+
     copy_straight_alpha_pixels(*prepared, locked);
-    if (!renderer_call_succeeded(texture->UnlockRect(0), "IDirect3DTexture9::UnlockRect", upload_notice_)) {
+    const HRESULT unlocked = texture->UnlockRect(0);
+    
+    unlock_texture.release();
+
+    if (!renderer_call_succeeded(unlocked, "IDirect3DTexture9::UnlockRect", upload_notice_)) {
         return {};
     }
     entry.texture = std::move(texture);
@@ -596,14 +608,9 @@ bool Renderer::draw_screen(
         return false;
     }
 
-    struct RestoreState {
-        IDirect3DStateBlock9* state;
-        ~RestoreState() noexcept {
-            if (state) {
-                state->Apply();
-            }
-        }
-    } restore{state.Get()};
+    Common::ScopeExit restore_state([&state]() noexcept {
+        state->Apply();
+    });
 
     struct Vertex {
         float x, y, z, rhw;
@@ -674,7 +681,7 @@ bool Renderer::draw_screen(
     y += prepared.origin_y;
     quad(x, y, x + prepared.width, y + prepared.height, 0xffffffff);
     const HRESULT restored = state->Apply();
-    restore.state = nullptr;
+    restore_state.release();
     return SUCCEEDED(result) && SUCCEEDED(restored);
 }
 

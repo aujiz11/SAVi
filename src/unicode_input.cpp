@@ -1,4 +1,5 @@
 #include "unicode_input.hpp"
+#include "common/scope_exit.hpp"
 #include <imm.h>
 #include <windowsx.h>
 #include <algorithm>
@@ -219,16 +220,17 @@ static bool read_clipboard_text(HWND window, std::wstring& text) {
             Sleep(1);
         }
     }
+
     if (!opened) {
         static Logger::OnceNotice clipboard_busy;
         clipboard_busy.write_code(Logger::Level::warning, "Input", "OpenClipboard unavailable after bounded retries", error);
         return false;
     }
-    struct ClipboardClose {
-        ~ClipboardClose() noexcept {
-            CloseClipboard();
-        }
-    } close;
+
+    const Common::ScopeExit close_clipboard([]() noexcept {
+        CloseClipboard();
+    });
+
     const HANDLE handle = GetClipboardData(CF_UNICODETEXT);
     const SIZE_T size = handle ? GlobalSize(handle) : 0;
 
@@ -239,12 +241,11 @@ static bool read_clipboard_text(HWND window, std::wstring& text) {
     if (!value) {
         return false;
     }
-    struct Unlock {
-        HANDLE handle;
-        ~Unlock() noexcept {
-            GlobalUnlock(handle);
-        }
-    } unlock{handle};
+
+    const Common::ScopeExit unlock_text([handle]() noexcept {
+        GlobalUnlock(handle);
+    });
+
     return copy_clipboard_text(value, size, text);
 }
 
@@ -255,24 +256,37 @@ bool Feature::copy_input_selection(HWND window) noexcept {
     if (!length || !OpenClipboard(window)) {
         return false;
     }
+
+    const Common::ScopeExit close_clipboard([]() noexcept {
+        CloseClipboard();
+    });
+
     const auto bytes = (length + 1) * sizeof(wchar_t);
-    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    bool copied = false;
-    if (memory) {
-        if (auto* target = static_cast<wchar_t*>(GlobalLock(memory))) {
-            std::wmemcpy(target, buffer.text().data() + start, length);
-            target[length] = 0;
-            GlobalUnlock(memory);
-            if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory)) {
-                copied = true;
-            }
-        }
-        if (!copied) {
-            GlobalFree(memory);
-        }
+    const HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!memory) {
+        return false;
     }
-    CloseClipboard();
-    return copied;
+
+    Common::ScopeExit free_memory([memory]() noexcept {
+        GlobalFree(memory);
+    });
+    {
+        auto* target = static_cast<wchar_t*>(GlobalLock(memory));
+        if (!target) {
+            return false;
+        }
+        const Common::ScopeExit unlock_text([memory]() noexcept {
+            GlobalUnlock(memory);
+        });
+        std::wmemcpy(target, buffer.text().data() + start, length);
+        target[length] = 0;
+    }
+    if (!EmptyClipboard() || !SetClipboardData(CF_UNICODETEXT, memory)) {
+        return false;
+    }
+
+    free_memory.release();
+    return true;
 }
 
 static bool read_ime_string(HIMC context, DWORD kind, std::wstring& text) {
@@ -523,13 +537,11 @@ void Feature::input_ime_composition(HWND window, LPARAM flags) {
         input_error("IME context unavailable, draft retained.");
         return;
     }
-    struct ReleaseContext {
-        HWND window;
-        HIMC context;
-        ~ReleaseContext() noexcept {
-            ImmReleaseContext(window, context);
-        }
-    } release{window, context};
+
+    const Common::ScopeExit release_context([window, context]() noexcept {
+        ImmReleaseContext(window, context);
+    });
+
     if (flags & GCS_RESULTSTR) {
         std::wstring result;
         if (read_ime_string(context, GCS_RESULTSTR, result)) {
@@ -540,6 +552,7 @@ void Feature::input_ime_composition(HWND window, LPARAM flags) {
         input.composition.clear();
         input.block_enter |= (GetKeyState(VK_RETURN) & 0x8000) != 0;
     }
+    
     if (flags & GCS_COMPSTR) {
         std::wstring preedit;
         if (read_ime_string(context, GCS_COMPSTR, preedit) && Unicode::encode_text(preedit, Unicode::max_input_bytes).status == Unicode::TextStatus::ready) {

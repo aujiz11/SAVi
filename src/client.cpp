@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "common/scope_exit.hpp"
 #include "unicode_chat.hpp"
 #include "unicode_input.hpp"
 #include "unicode_labels.hpp"
@@ -290,72 +291,61 @@ Observation observe_loaded_client() noexcept {
 }
 
 namespace {
-struct FileHashResources {
-    FileHashResources() noexcept = default;
-    FileHashResources(const FileHashResources&) = delete;
-    FileHashResources& operator=(const FileHashResources&) = delete;
-
-    HANDLE file = INVALID_HANDLE_VALUE;
-    BCRYPT_ALG_HANDLE algorithm = nullptr;
-    BCRYPT_HASH_HANDLE hash = nullptr;
-
-    // BCrypt borrows this storage until the hash handle is destroyed
-    std::array<UCHAR, 1024> hash_object{};
-
-    ~FileHashResources() noexcept {
-        if (hash) {
-            BCryptDestroyHash(hash);
-        }
-        if (algorithm) {
-            BCryptCloseAlgorithmProvider(algorithm, 0);
-        }
-        if (file != INVALID_HANDLE_VALUE) {
-            CloseHandle(file);
-        }
-    }
-};
-
 bool file_hash_matches(HMODULE module, const char* expected_hex_digest) noexcept {
     std::array<wchar_t, 32768> path{};
     const DWORD path_length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
     if (!path_length || path_length >= path.size()) {
         return false;
     }
-    FileHashResources resources;
-    resources.file = CreateFileW(path.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (resources.file == INVALID_HANDLE_VALUE) {
+    const HANDLE file = CreateFileW(path.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
         return false;
     }
+    const Common::ScopeExit close_file([file]() noexcept {
+        CloseHandle(file);
+    });
+
     std::array<UCHAR, 32> digest{};
     DWORD object_size = 0, property_bytes_read = 0;
-    if (BCryptOpenAlgorithmProvider(&resources.algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) {
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) {
         return false;
     }
-    if (BCryptGetProperty(resources.algorithm, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&object_size), sizeof(object_size), &property_bytes_read, 0) <
-        0) {
+
+    const Common::ScopeExit close_algorithm([algorithm]() noexcept {
+        BCryptCloseAlgorithmProvider(algorithm, 0);
+    });
+
+    if (BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&object_size), sizeof(object_size), &property_bytes_read, 0) < 0) {
         return false;
     }
-    if (object_size > resources.hash_object.size()) {
+
+    std::array<UCHAR, 1024> hash_object{};
+    if (object_size > hash_object.size()) {
         return false;
     }
-    if (BCryptCreateHash(resources.algorithm, &resources.hash, resources.hash_object.data(), object_size, nullptr, 0, 0) < 0) {
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    if (BCryptCreateHash(algorithm, &hash, hash_object.data(), object_size, nullptr, 0, 0) < 0) {
         return false;
     }
+    const Common::ScopeExit destroy_hash([hash]() noexcept {
+        BCryptDestroyHash(hash);
+    });
 
     std::array<UCHAR, 32768> buffer{};
     for (;;) {
         DWORD bytes_read = 0;
-        if (!ReadFile(resources.file, buffer.data(), static_cast<DWORD>(buffer.size()), &bytes_read, nullptr)) {
+        if (!ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &bytes_read, nullptr)) {
             return false;
         }
         if (!bytes_read) {
             break;
         }
-        if (BCryptHashData(resources.hash, buffer.data(), bytes_read, 0) < 0) {
+        if (BCryptHashData(hash, buffer.data(), bytes_read, 0) < 0) {
             return false;
         }
     }
-    if (BCryptFinishHash(resources.hash, digest.data(), static_cast<ULONG>(digest.size()), 0) < 0) {
+    if (BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) < 0) {
         return false;
     }
 
@@ -792,15 +782,13 @@ static LRESULT CALLBACK native_input_window_proc(HWND window, UINT message, WPAR
 
 static bool probe_input_chain(HWND window, WNDPROC predecessor) noexcept {
     InputChainProbe probe{window};
-    struct ProbeScope {
-        InputChainProbe* previous = active_input_probe;
-        explicit ProbeScope(InputChainProbe& probe) noexcept {
-            active_input_probe = &probe;
-        }
-        ~ProbeScope() noexcept {
-            active_input_probe = previous;
-        }
-    } scope(probe);
+    const auto previous = active_input_probe;
+    const Common::ScopeExit restore_probe([previous]() noexcept {
+        active_input_probe = previous;
+    });
+
+    active_input_probe = &probe;
+    
     try {
         CallWindowProcW(predecessor, window, WM_NULL, input_probe_marker, 0);
         return probe.visits == 1;
