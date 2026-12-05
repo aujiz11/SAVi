@@ -1,4 +1,8 @@
-# SAVi - Addon San Andreas
+# SAVi - Add-on San Andreas
+
+<p align="center">
+    <a href="https://github.com/aujiz11/SAVi"><img src="https://i.ibb.co/Swfjzqx0/savi-img.png" alt="savi-img" border="0" /></a>
+</p>
 
 ## Implemented Features
 
