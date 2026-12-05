@@ -1,4 +1,5 @@
 #include "unicode_input.hpp"
+#include "common/types.hpp"
 #include "common/scope_exit.hpp"
 #include <imm.h>
 #include <windowsx.h>
@@ -8,7 +9,7 @@
 
 namespace SAVi::UnicodeInput {
 using Unicode::encode_text;
-std::size_t InputBuffer::boundary(std::size_t position) const noexcept {
+Size InputBuffer::boundary(Size position) const noexcept {
     position = std::min(position, text_.size());
     if (position && position < text_.size() && text_[position] >= 0xdc00 && text_[position] <= 0xdfff) 
     {
@@ -17,7 +18,7 @@ std::size_t InputBuffer::boundary(std::size_t position) const noexcept {
     return position;
 }
 
-std::size_t InputBuffer::adjacent(std::size_t position, bool backward) const noexcept {
+Size InputBuffer::adjacent(Size position, bool backward) const noexcept {
     if (backward) 
     {
         return position ? boundary(position - 1) : 0;
@@ -32,7 +33,7 @@ std::size_t InputBuffer::adjacent(std::size_t position, bool backward) const noe
     return next < text_.size() && text_[next] >= 0xdc00 && text_[next] <= 0xdfff ? next + 1 : next;
 }
 
-void InputBuffer::select(std::size_t caret, std::size_t anchor) noexcept {
+void InputBuffer::select(Size caret, Size anchor) noexcept {
     caret_ = boundary(caret);
     anchor_ = boundary(anchor);
 }
@@ -161,7 +162,7 @@ void InputBuffer::remember() {
     finish_edit();
     if (!text_.empty()) {
         auto history = history_;
-        for (std::size_t i = std::min(history_size_, history_.size() - 1); i; --i) {
+        for (Size i = std::min(history_size_, history_.size() - 1); i; --i) {
             history[i] = history_[i - 1];
         }
         history[0] = text_;
@@ -198,7 +199,7 @@ bool copy_clipboard_text(const wchar_t* value, SIZE_T capacity_bytes, std::wstri
         return false;
     }
 
-    const auto* end = std::wmemchr(value, 0, std::min<std::size_t>(capacity_bytes / sizeof(wchar_t), byte_limit + 1));
+    const auto* end = std::wmemchr(value, 0, std::min<Size>(capacity_bytes / sizeof(wchar_t), byte_limit + 1));
     if (!end) {
         return false;
     }
@@ -294,7 +295,7 @@ static bool read_ime_string(HIMC context, DWORD kind, std::wstring& text) {
     if (bytes < 0 || bytes % sizeof(wchar_t) || bytes > static_cast<LONG>(Unicode::max_input_bytes)) {
         return false;
     }
-    text.resize(static_cast<std::size_t>(bytes) / sizeof(wchar_t));
+    text.resize(static_cast<Size>(bytes) / sizeof(wchar_t));
     if (!bytes) {
         return true;
     }
@@ -477,7 +478,7 @@ bool Feature::replace_input(std::wstring_view text) noexcept {
     return project_input();
 }
 
-void Feature::input_character(std::uint32_t character) noexcept {
+void Feature::input_character(U32 character) noexcept {
     auto& input = state_;
     if (character == VK_BACK) {
         input.high_surrogate = 0;
@@ -558,7 +559,7 @@ void Feature::input_ime_composition(HWND window, LPARAM flags) {
         if (read_ime_string(context, GCS_COMPSTR, preedit) && Unicode::encode_text(preedit, Unicode::max_input_bytes).status == Unicode::TextStatus::ready) {
             input.composition = std::move(preedit);
             const LONG cursor = ImmGetCompositionStringW(context, GCS_CURSORPOS, nullptr, 0);
-            input.composition_caret = cursor < 0 ? 0 : std::min(static_cast<std::size_t>(cursor), input.composition.size());
+            input.composition_caret = cursor < 0 ? 0 : std::min(static_cast<Size>(cursor), input.composition.size());
         } else {
             input_error("Invalid IME composition, draft retained.");
         }
@@ -673,7 +674,7 @@ bool Feature::handle_input_message(HWND window, UINT message, WPARAM wparam, LPA
             Client::close_input(binding_.owner);
             return true;
         }
-        input_character(static_cast<std::uint32_t>(wparam));
+        input_character(static_cast<U32>(wparam));
         return true;
     case WM_IME_CHAR:
         // GCS_RESULTSTR is committed once, never call DefWindowProc for it
@@ -1038,7 +1039,7 @@ void Feature::input_click(LPARAM position, bool extend) noexcept {
     }
 }
 
-Unicode::StyledText Feature::input_display_text(std::size_t& caret) {
+Unicode::StyledText Feature::input_display_text(Size& caret) {
     const auto& input = state_;
     Unicode::StyledText text;
     text.text = input.buffer.text();
@@ -1051,7 +1052,7 @@ Unicode::StyledText Feature::input_display_text(std::size_t& caret) {
         caret = first + input.composition_caret;
     }
 
-    text.colors.push_back({0, static_cast<std::uint32_t>(text.text.size()), 0xffffffff});
+    text.colors.push_back({0, static_cast<U32>(text.text.size()), 0xffffffff});
     return text;
 }
 
@@ -1071,7 +1072,7 @@ bool Feature::draw_input(void* edit, IDirect3DDevice9* device, float elapsed) {
         return false;
     }
 
-    std::size_t caret_position = 0;
+    Size caret_position = 0;
     auto text = input_display_text(caret_position);
 
     // A zero-width space supplies a caret layout for an empty draft
@@ -1082,7 +1083,7 @@ bool Feature::draw_input(void* edit, IDirect3DDevice9* device, float elapsed) {
     const auto uploaded = rendering_.renderer.upload(text, context.style, device);
     Unicode::PreparedText::Hit caret;
 
-    if (!uploaded.texture || !uploaded.prepared || !uploaded.prepared->hit_position(static_cast<std::uint32_t>(caret_position), caret)) {
+    if (!uploaded.texture || !uploaded.prepared || !uploaded.prepared->hit_position(static_cast<U32>(caret_position), caret)) {
         return false;
     }
 
@@ -1107,7 +1108,7 @@ bool Feature::draw_input(void* edit, IDirect3DDevice9* device, float elapsed) {
     std::vector<Unicode::PreparedText::Hit> selection_hits;
 
     if (!input.composing && last != first) {
-        if (!input.layout->hit_range(static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(last - first), selection_hits)) {
+        if (!input.layout->hit_range(static_cast<U32>(first), static_cast<U32>(last - first), selection_hits)) {
             return false;
         }
         for (const auto& hit : selection_hits) {

@@ -1,4 +1,5 @@
 #include "unicode_chat.hpp"
+#include "common/types.hpp"
 #include <algorithm>
 #include <ctime>
 #include <cstdio>
@@ -45,13 +46,11 @@ bool matches_native_chat_insertion(
     std::string_view prefix_bytes) {
 
     bool insertion_matches = true;
-    for (std::size_t i = 0; i < native_after.size() - insertion.native_row_count; ++i) 
-    {
+    for (Size i = 0; i < native_after.size() - insertion.native_row_count; ++i) {
         insertion_matches &= chat_rows_match(native_after[i], native_before[i + insertion.native_row_count]);
     }
 
-    for (std::size_t i = native_after.size() - insertion.native_row_count; i < native_after.size(); ++i) 
-    {
+    for (Size i = native_after.size() - insertion.native_row_count; i < native_after.size(); ++i) {
         insertion_matches &= native_after[i].type() == insertion.entry_type && native_after[i].text_color() == insertion.text_color &&
             native_after[i].prefix_color() == insertion.prefix_color;
     }
@@ -64,7 +63,7 @@ bool matches_native_chat_insertion(
     if (insertion.native_row_count == 1) {
         insertion_matches &= first_text_bytes == text_bytes.substr(0, chat_text_byte_limit);
     } else {
-        std::size_t split_byte_index = native_chat_split_byte;
+        Size split_byte_index = native_chat_split_byte;
         while (split_byte_index && text_bytes[split_byte_index] != ' ') {
             --split_byte_index;
         }
@@ -204,7 +203,7 @@ std::string format_chat_timestamp(const Client::ChatRow& row, bool timestamps_en
 }
 
 void append_styled_text(Unicode::StyledText& destination, const Unicode::StyledText& source) {
-    const auto start = static_cast<std::uint32_t>(destination.text.size());
+    const auto start = static_cast<U32>(destination.text.size());
     destination.text += source.text;
     for (const auto& span : source.colors) 
     {
@@ -213,7 +212,7 @@ void append_styled_text(Unicode::StyledText& destination, const Unicode::StyledT
     destination.has_non_ascii |= source.has_non_ascii;
 }
 
-Unicode::StyledText slice_styled_text(const Unicode::StyledText& text, std::uint32_t start, std::uint32_t end) {
+Unicode::StyledText slice_styled_text(const Unicode::StyledText& text, U32 start, U32 end) {
     Unicode::StyledText result;
     result.text = text.text.substr(start, end - start);
     result.has_non_ascii = text.has_non_ascii;
@@ -283,7 +282,7 @@ std::deque<Feature::VisualChatRow> Feature::build_visual_chat_rows(bool timestam
         }
         message.cached_wrap_style.reset();
         message.wrapped_lines.clear();
-        std::uint32_t line_start = 0;
+        U32 line_start = 0;
         for (const auto line_end : prepared_layout->line_ends) {
             auto visible_line_end = line_end;
             while (visible_line_end > line_start && combined_text->text[visible_line_end - 1] == L' ') {
@@ -324,7 +323,7 @@ bool Feature::prepare_visible_chat_rows(
     IDirect3DDevice9* device,
     std::vector<PreparedChatRow>& prepared_rows) {
     prepared_rows.reserve(viewport.visible_row_count);
-    std::size_t retained_texture_bytes = 0;
+    Size retained_texture_bytes = 0;
 
     for (DWORD visible_index = 0; visible_index < viewport.visible_row_count; ++visible_index) 
     {
@@ -360,8 +359,7 @@ bool Feature::prepare_visible_chat_rows(
 }
 
 Client::DrawResult Feature::submit_visible_chat_rows(void* native_chat, const ChatViewport& viewport, std::vector<PreparedChatRow>& prepared_rows) {
-    for (std::size_t visible_index = 0; visible_index < prepared_rows.size(); ++visible_index) 
-    {
+    for (Size visible_index = 0; visible_index < prepared_rows.size(); ++visible_index) {
         auto& prepared_row = prepared_rows[visible_index];
         const LONG row_top_px = 10 + static_cast<LONG>(visible_index) * (viewport.line_height_px + 1);
         RECT row_rect{45, row_top_px, 550, visible_index == 0 ? 110 : row_top_px + viewport.line_height_px + 1};
@@ -379,7 +377,8 @@ Client::DrawResult Feature::submit_visible_chat_rows(void* native_chat, const Ch
                 if (!submission_failed_) 
                 {
                     submission_failed_ = true;
-                    Logger::write_code(Logger::Level::error, "Chat", "Chat sprite submission failed, awaiting native redraw/reset", static_cast<std::uint32_t>(submitted));
+                    Logger::write_code(
+                        Logger::Level::error, "Chat", "Chat sprite submission failed, awaiting native redraw/reset", static_cast<U32>(submitted));
                 }
                 return Client::DrawResult::suppress_native_draw;
             }

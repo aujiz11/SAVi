@@ -1,7 +1,8 @@
 #pragma once
 
+#include "common/types.hpp"
+
 #include <atomic>
-#include <cstdint>
 
 namespace SAVi::Logger {
 
@@ -13,14 +14,14 @@ enum class Level {
 
 bool initialize() noexcept;
 void write(Level level, const char* component, const char* message) noexcept;
-void write_code(Level level, const char* component, const char* message, std::uint32_t code) noexcept;
+void write_code(Level level, const char* component, const char* message, U32 code) noexcept;
 
 class OnceNotice {
-public:
+    public:
     void write(Level level, const char* component, const char* message) noexcept;
-    void write_code(Level level, const char* component, const char* message, std::uint32_t code) noexcept;
+    void write_code(Level level, const char* component, const char* message, U32 code) noexcept;
 
-private:
+    private:
     std::atomic_flag reported_ = ATOMIC_FLAG_INIT;
 };
 

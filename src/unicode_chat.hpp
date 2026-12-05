@@ -1,45 +1,46 @@
 #pragma once
+
+#include "common/types.hpp"
 #include "client.hpp"
 #include <deque>
 #include <optional>
 #include <vector>
 
 namespace SAVi::UnicodeChat {
-    struct CapturedChatMessage {
-        std::vector<Client::ChatRow> native_rows;
-        std::optional<Unicode::StyledText> logical_text;
-        Client::ChatRow first_row_header{};
-        std::optional<Unicode::TextStyle> cached_wrap_style;
-        std::vector<Unicode::StyledText> wrapped_lines;
-        bool cached_timestamps_enabled = false;
-    };
+struct CapturedChatMessage {
+    std::vector<Client::ChatRow> native_rows;
+    std::optional<Unicode::StyledText> logical_text;
+    Client::ChatRow first_row_header{};
+    std::optional<Unicode::TextStyle> cached_wrap_style;
+    std::vector<Unicode::StyledText> wrapped_lines;
+    bool cached_timestamps_enabled = false;
+};
 
-    struct ChatHistory {
-        void* native_owner = nullptr;
-        Client::ChatSnapshot native_snapshot{};
-        std::deque<CapturedChatMessage> captured_messages;
-        std::size_t native_row_count = 0;
-    };
+struct ChatHistory {
+    void* native_owner = nullptr;
+    Client::ChatSnapshot native_snapshot{};
+    std::deque<CapturedChatMessage> captured_messages;
+    Size native_row_count = 0;
+};
 
-    struct ChatInsertionMetadata {
-        int entry_type;
-        DWORD text_color;
-        DWORD prefix_color;
-        bool has_prefix;
-        std::size_t native_row_count;
-    };
+struct ChatInsertionMetadata {
+    int entry_type;
+    DWORD text_color;
+    DWORD prefix_color;
+    bool has_prefix;
+    Size native_row_count;
+};
 
-    void append_captured_message(ChatHistory& history, CapturedChatMessage message, const Client::ChatSnapshot& after);
-    bool matches_native_chat_insertion(
-        const Client::ChatSnapshot& before,
-        const Client::ChatSnapshot& after,
-        const ChatInsertionMetadata& insertion,
-        std::string_view text,
-        std::string_view prefix);
+void append_captured_message(ChatHistory& history, CapturedChatMessage message, const Client::ChatSnapshot& after);
+bool matches_native_chat_insertion(
+    const Client::ChatSnapshot& before,
+    const Client::ChatSnapshot& after,
+    const ChatInsertionMetadata& insertion,
+    std::string_view text,
+    std::string_view prefix);
 
 class Feature {
-public:
-
+    public:
     Feature(Client::Session& session, Unicode::RenderContext& rendering, const std::wstring& locale) noexcept
         : session_(session), rendering_(rendering), locale_(locale) {}
     Feature(const Feature&) = delete;
@@ -48,7 +49,7 @@ public:
     Client::DrawResult draw(void* owner) noexcept;
     bool long_message(void* owner, DWORD color, const char* text) noexcept;
 
-private:
+    private:
     struct ChatCapture {
         ChatInsertionMetadata insertion;
         Client::ChatSnapshot before{};

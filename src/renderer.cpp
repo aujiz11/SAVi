@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "common/types.hpp"
 #include "common/scope_exit.hpp"
 
 #include <algorithm>
@@ -12,13 +13,13 @@ using Microsoft::WRL::ComPtr;
 
 bool renderer_call_succeeded(HRESULT result, const char* operation, Logger::OnceNotice& failure_notice) noexcept {
     if (FAILED(result)) {
-        failure_notice.write_code(Logger::Level::error, "Renderer", operation, static_cast<std::uint32_t>(result));
+        failure_notice.write_code(Logger::Level::error, "Renderer", operation, static_cast<U32>(result));
         return false;
     }
     return true;
 }
 
-D2D1_COLOR_F color_from_argb(std::uint32_t argb) noexcept {
+D2D1_COLOR_F color_from_argb(U32 argb) noexcept {
     return D2D1::ColorF(argb & 0x00ffffffu, ((argb >> 24) & 0xffu) / 255.0f);
 }
 
@@ -45,7 +46,7 @@ bool is_valid_styled_text(const StyledText& text) noexcept {
     if (text.text.empty() || text.text.size() > max_input_bytes) {
         return false;
     }
-    for (std::size_t code_unit_index = 0; code_unit_index < text.text.size(); ++code_unit_index) {
+    for (Size code_unit_index = 0; code_unit_index < text.text.size(); ++code_unit_index) {
         const wchar_t code_unit = text.text[code_unit_index];
         if (code_unit == 0) {
             return false;
@@ -64,7 +65,7 @@ bool is_valid_styled_text(const StyledText& text) noexcept {
         }
     }
 
-    std::size_t span_end = 0;
+    Size span_end = 0;
     for (const auto& span : text.colors) {
         if (span.start != span_end || span.length == 0 || span.length > text.text.size() - span_end) {
             return false;
@@ -204,7 +205,7 @@ void draw_layout_shadow(ID2D1RenderTarget& target, IDWriteTextLayout& layout, ID
 void copy_straight_alpha_pixels(const PreparedText& prepared, const D3DLOCKED_RECT& locked) noexcept {
     for (UINT y = 0; y < prepared.height; ++y) {
         const auto* source = prepared.pixels.data() + y * prepared.width * 4;
-        auto* destination = static_cast<unsigned char*>(locked.pBits) + y * locked.Pitch;
+        auto* destination = static_cast<U8*>(locked.pBits) + y * locked.Pitch;
         for (UINT x = 0; x < prepared.width; ++x) {
             const auto alpha = source[x * 4 + 3];
             for (UINT channel = 0; channel < 3; ++channel) {
@@ -214,7 +215,7 @@ void copy_straight_alpha_pixels(const PreparedText& prepared, const D3DLOCKED_RE
                 }
                 const unsigned premultiplied_channel = source[x * 4 + channel];
                 const unsigned straight_channel = (premultiplied_channel * 255u + alpha / 2u) / alpha;
-                destination[x * 4 + channel] = static_cast<unsigned char>(std::min(255u, straight_channel));
+                destination[x * 4 + channel] = static_cast<U8>(std::min(255u, straight_channel));
             }
             destination[x * 4 + 3] = alpha;
         }
@@ -226,7 +227,7 @@ bool collect_layout_breaks(IDWriteTextLayout& layout, PreparedText& result, Logg
     HRESULT probe = layout.GetLineMetrics(nullptr, 0, &line_count);
     if ((FAILED(probe) && probe != HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)) || line_count == 0) {
         failure_notice.write_code(
-            Logger::Level::warning, "Renderer", "IDWriteTextLayout::GetLineMetrics probe returned no usable lines", static_cast<std::uint32_t>(probe));
+            Logger::Level::warning, "Renderer", "IDWriteTextLayout::GetLineMetrics probe returned no usable lines", static_cast<U32>(probe));
         return false;
     }
     std::vector<DWRITE_LINE_METRICS> lines(line_count);
@@ -243,7 +244,7 @@ bool collect_layout_breaks(IDWriteTextLayout& layout, PreparedText& result, Logg
     probe = layout.GetClusterMetrics(nullptr, 0, &cluster_count);
     if ((FAILED(probe) && probe != HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)) || cluster_count == 0) {
         failure_notice.write_code(
-            Logger::Level::warning, "Renderer", "IDWriteTextLayout::GetClusterMetrics probe returned no usable clusters", static_cast<std::uint32_t>(probe));
+            Logger::Level::warning, "Renderer", "IDWriteTextLayout::GetClusterMetrics probe returned no usable clusters", static_cast<U32>(probe));
         return false;
     }
     std::vector<DWRITE_CLUSTER_METRICS> clusters(cluster_count);
@@ -280,7 +281,7 @@ bool Renderer::initialize() noexcept {
 
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(com) && com != RPC_E_CHANGED_MODE) {
-        initialization_notice_.write_code(Logger::Level::error, "Renderer", "CoInitializeEx", static_cast<std::uint32_t>(com));
+        initialization_notice_.write_code(Logger::Level::error, "Renderer", "CoInitializeEx", static_cast<U32>(com));
         return false;
     }
     com_apartment_owned_ = SUCCEEDED(com);
@@ -342,8 +343,8 @@ std::shared_ptr<const PreparedText> Renderer::prepare(const StyledText& text, co
             return {};
         }
         const auto accounted_byte_count = prepared->pixels.size() + text.text.size() * sizeof(wchar_t) + text.colors.size() * sizeof(ColorSpan) +
-            (prepared->line_ends.size() + prepared->cluster_ends.size()) * sizeof(std::uint32_t) +
-            (style.font_family.size() + style.locale.size()) * sizeof(wchar_t) + sizeof(CacheEntry) + sizeof(PreparedText);
+            (prepared->line_ends.size() + prepared->cluster_ends.size()) * sizeof(U32) + (style.font_family.size() + style.locale.size()) * sizeof(wchar_t) +
+            sizeof(CacheEntry) + sizeof(PreparedText);
         if (accounted_byte_count > cache_byte_limit) {
             budget_notice_.write(Logger::Level::warning, "Renderer", "Prepared text exceeds the CPU/GPU cache budget, request skipped.");
             return {};
@@ -369,7 +370,7 @@ Renderer::UploadedText Renderer::upload(const StyledText& text, const TextStyle&
     const HRESULT device_status = device->TestCooperativeLevel();
     if (device_status != D3D_OK) {
         upload_notice_.write_code(
-            Logger::Level::warning, "Renderer", "IDirect3DDevice9::TestCooperativeLevel, upload deferred", static_cast<std::uint32_t>(device_status));
+            Logger::Level::warning, "Renderer", "IDirect3DDevice9::TestCooperativeLevel, upload deferred", static_cast<U32>(device_status));
         return {};
     }
     if (d3d_device_.Get() != device) {
@@ -569,7 +570,7 @@ std::shared_ptr<PreparedText> Renderer::rasterize(const StyledText& text, const 
     draw_layout_shadow(*render_target.Get(), *layout.Get(), *shadow_brush.Get(), style, bounds);
 
     HRESULT effect_result = S_OK;
-    for (std::size_t span_index = 0; span_index < text.colors.size(); ++span_index) {
+    for (Size span_index = 0; span_index < text.colors.size(); ++span_index) {
         const auto& span = text.colors[span_index];
         effect_result = layout->SetDrawingEffect(color_brushes[span_index].Get(), {span.start, span.length});
         if (FAILED(effect_result)) {
@@ -586,7 +587,7 @@ std::shared_ptr<PreparedText> Renderer::rasterize(const StyledText& text, const 
             Logger::Level::error,
             "Renderer",
             FAILED(effect_result) ? "IDWriteTextLayout::SetDrawingEffect" : "ID2D1RenderTarget::EndDraw",
-            static_cast<std::uint32_t>(FAILED(effect_result) ? effect_result : drawn));
+            static_cast<U32>(FAILED(effect_result) ? effect_result : drawn));
         return {};
     }
 
@@ -685,7 +686,7 @@ bool Renderer::draw_screen(
     return SUCCEEDED(result) && SUCCEEDED(restored);
 }
 
-bool PreparedText::hit_position(std::uint32_t position, Hit& hit) const noexcept {
+bool PreparedText::hit_position(U32 position, Hit& hit) const noexcept {
     if (!layout_) {
         return false;
     }
@@ -714,7 +715,7 @@ bool PreparedText::hit_point(float x, float y, Hit& hit) const noexcept {
     return true;
 }
 
-bool PreparedText::hit_range(std::uint32_t start, std::uint32_t length, std::vector<Hit>& hits) const noexcept {
+bool PreparedText::hit_range(U32 start, U32 length, std::vector<Hit>& hits) const noexcept {
     hits.clear();
     if (!layout_ || !length) {
         return false;

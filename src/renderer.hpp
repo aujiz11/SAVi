@@ -1,5 +1,7 @@
 #pragma once
 
+#include "common/types.hpp"
+
 #include "text.hpp"
 #include "logger.hpp"
 
@@ -11,8 +13,6 @@
 #include <wrl/client.h>
 
 #include <atomic>
-#include <cstddef>
-#include <cstdint>
 #include <list>
 #include <memory>
 #include <string>
@@ -30,7 +30,7 @@ struct TextStyle {
     float line_height = 0;
     float baseline = 0;
     unsigned font_weight = 400;
-    std::uint32_t shadow_argb = 0xff000000u;
+    U32 shadow_argb = 0xff000000u;
     bool wrap = false;
     bool centered = false;
     bool italic = false;
@@ -46,8 +46,8 @@ struct PreparedText {
         float y = 0;
         float width = 0;
         float height = 0;
-        std::uint32_t position = 0;
-        std::uint32_t length = 0;
+        U32 position = 0;
+        U32 length = 0;
         bool trailing = false;
     };
 
@@ -56,16 +56,16 @@ struct PreparedText {
     float advance_width = 0;
     float layout_height = 0;
 
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
+    U32 width = 0;
+    U32 height = 0;
 
-    std::vector<std::uint32_t> line_ends;
-    std::vector<std::uint32_t> cluster_ends;
-    std::vector<std::uint8_t> pixels;
+    std::vector<U32> line_ends;
+    std::vector<U32> cluster_ends;
+    std::vector<U8> pixels;
 
-    bool hit_position(std::uint32_t position, Hit& hit) const noexcept;
+    bool hit_position(U32 position, Hit& hit) const noexcept;
     bool hit_point(float x, float y, Hit& hit) const noexcept;
-    bool hit_range(std::uint32_t start, std::uint32_t length, std::vector<Hit>& hits) const noexcept;
+    bool hit_range(U32 start, U32 length, std::vector<Hit>& hits) const noexcept;
 
     private:
     friend class Renderer;
@@ -74,14 +74,14 @@ struct PreparedText {
 
 class Renderer {
 
-public:
+    public:
     struct UploadedText {
         std::shared_ptr<const PreparedText> prepared;
         IDirect3DTexture9* texture = nullptr;
     };
 
-    static constexpr std::size_t cache_byte_limit = 16 * 1024 * 1024;
-    static constexpr std::size_t cache_entry_limit = 64;
+    static constexpr Size cache_byte_limit = 16 * 1024 * 1024;
+    static constexpr Size cache_entry_limit = 64;
 
     Renderer() = default;
     ~Renderer();
@@ -92,23 +92,24 @@ public:
 
     std::shared_ptr<const PreparedText> prepare(const StyledText& text, const TextStyle& style) noexcept;
     UploadedText upload(const StyledText& text, const TextStyle& style, IDirect3DDevice9* device) noexcept;
-    bool draw_screen(const UploadedText& text, IDirect3DDevice9* device, float x, float y, RECT clip, const std::vector<RECT>& selection, const RECT* caret) noexcept;
+    bool draw_screen(
+        const UploadedText& text, IDirect3DDevice9* device, float x, float y, RECT clip, const std::vector<RECT>& selection, const RECT* caret) noexcept;
 
     void invalidate_device() noexcept;
     void clear_cache() noexcept;
 
-    std::size_t cache_bytes() const noexcept {
+    Size cache_bytes() const noexcept {
         return cache_bytes_;
     }
 
-private:
+    private:
     struct CacheEntry {
         StyledText text;
         TextStyle style;
         std::shared_ptr<const PreparedText> prepared;
-        std::size_t accounted_bytes = 0;
+        Size accounted_bytes = 0;
         Microsoft::WRL::ComPtr<IDirect3DTexture9> texture;
-        std::size_t texture_bytes = 0;
+        Size texture_bytes = 0;
     };
 
     void release() noexcept;
@@ -131,7 +132,7 @@ private:
     Microsoft::WRL::ComPtr<IDirect3DDevice9> d3d_device_;
 
     std::list<CacheEntry> cache_;
-    std::size_t cache_bytes_ = 0;
+    Size cache_bytes_ = 0;
 };
 
 struct RenderContext {

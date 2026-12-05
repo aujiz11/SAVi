@@ -1,4 +1,5 @@
 #include "unicode_labels.hpp"
+#include "common/types.hpp"
 #include <algorithm>
 
 namespace SAVi::UnicodeLabels {
@@ -26,7 +27,7 @@ bool Feature::try_draw(const Client::LabelDraw& request) {
         return false;
     }
 
-    if (std::none_of(text_bytes.begin(), text_bytes.end(), [](unsigned char c) {
+    if (std::none_of(text_bytes.begin(), text_bytes.end(), [](U8 c) {
             return c >= 0x80;
         })) {
         return false;
@@ -60,7 +61,7 @@ bool Feature::try_draw(const Client::LabelDraw& request) {
         static_cast<float>(label_rect.top) + uploaded.prepared->origin_y);
     if (FAILED(submitted)) {
         diagnostics_.label_submit.write_code(
-            Logger::Level::error, "Labels", "Native sprite label submission failed, native text retained", static_cast<std::uint32_t>(submitted));
+            Logger::Level::error, "Labels", "Native sprite label submission failed, native text retained", static_cast<U32>(submitted));
     }
     return SUCCEEDED(submitted);
 }

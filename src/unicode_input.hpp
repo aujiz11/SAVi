@@ -1,31 +1,33 @@
 #pragma once
+
+#include "common/types.hpp"
 #include "client.hpp"
 #include "text.hpp"
 #include <array>
 
 namespace SAVi::Fixtures {
-    struct InputAccess;
+struct InputAccess;
 }
 
 namespace SAVi::UnicodeInput {
 
 using Unicode::TextStatus;
-inline constexpr std::size_t byte_limit = 255;
+inline constexpr Size byte_limit = 255;
 
 class InputBuffer {
-public:
-    explicit InputBuffer(std::size_t limit) noexcept : byte_limit_(limit) {}
+    public:
+    explicit InputBuffer(Size limit) noexcept : byte_limit_(limit) {}
 
     const std::wstring& text() const noexcept {
         return text_;
     }
-    std::size_t caret() const noexcept {
+    Size caret() const noexcept {
         return caret_;
     }
-    std::size_t anchor() const noexcept {
+    Size anchor() const noexcept {
         return anchor_;
     }
-    void select(std::size_t caret, std::size_t anchor) noexcept;
+    void select(Size caret, Size anchor) noexcept;
     TextStatus replace(std::wstring_view insertion) noexcept;
     TextStatus assign(std::wstring_view text) noexcept;
     void erase(bool backward) noexcept;
@@ -37,21 +39,21 @@ public:
     void recall(bool backward);
 
     private:
-    std::size_t boundary(std::size_t position) const noexcept;
-    std::size_t adjacent(std::size_t position, bool backward) const noexcept;
+    Size boundary(Size position) const noexcept;
+    Size adjacent(Size position, bool backward) const noexcept;
     TextStatus reject_edit(TextStatus status) noexcept;
 
-    std::size_t byte_limit_;
+    Size byte_limit_;
     std::wstring text_;
-    std::size_t caret_ = 0;
-    std::size_t anchor_ = 0;
+    Size caret_ = 0;
+    Size anchor_ = 0;
     std::array<std::wstring, 10> history_;
-    std::size_t history_size_ = 0;
-    std::size_t recall_index_ = 0;
+    Size history_size_ = 0;
+    Size recall_index_ = 0;
     std::wstring saved_draft_;
     std::wstring checkpoint_;
-    std::size_t checkpoint_caret_ = 0;
-    std::size_t checkpoint_anchor_ = 0;
+    Size checkpoint_caret_ = 0;
+    Size checkpoint_anchor_ = 0;
     bool editing_ = false;
     TextStatus edit_status_ = TextStatus::ready;
 };
@@ -59,7 +61,7 @@ public:
 bool copy_clipboard_text(const wchar_t* value, SIZE_T capacity_bytes, std::wstring& text);
 
 class Feature {
-public:
+    public:
     Feature(Client::Session& session, Client::InputBinding& binding, Unicode::RenderContext& rendering, const std::wstring& locale) noexcept
         : session_(session), binding_(binding), rendering_(rendering), locale_(locale) {}
     Feature(const Feature&) = delete;
@@ -74,15 +76,15 @@ public:
     void chain_error() noexcept;
     void observe_key(WPARAM message, const KBDLLHOOKSTRUCT& key) noexcept;
 
-private:
-friend struct SAVi::Fixtures::InputAccess;
+    private:
+    friend struct SAVi::Fixtures::InputAccess;
 
-enum class Phase {
-    closed,
-    opening,
-    editing,
-    blocked
-};
+    enum class Phase {
+        closed,
+        opening,
+        editing,
+        blocked
+    };
 
     struct State {
         InputBuffer buffer{byte_limit};
@@ -98,7 +100,7 @@ enum class Phase {
         bool replacement_pending = false;
         wchar_t high_surrogate = 0;
         std::wstring composition;
-        std::size_t composition_caret = 0;
+        Size composition_caret = 0;
         std::shared_ptr<const Unicode::PreparedText> layout;
         float origin_x = 0;
         float origin_y = 0;
@@ -114,13 +116,13 @@ enum class Phase {
     bool prepare_input() noexcept;
     bool project_input() noexcept;
     bool replace_input(std::wstring_view text) noexcept;
-    void input_character(std::uint32_t scalar) noexcept;
+    void input_character(U32 scalar) noexcept;
     void input_ime_composition(HWND window, LPARAM flags);
     void submit_input(void* owner);
     bool handle_input_message(HWND window, UINT message, WPARAM wparam, LPARAM lparam, LRESULT& result);
     void input_click(LPARAM position, bool extend) noexcept;
     bool copy_input_selection(HWND window) noexcept;
-    Unicode::StyledText input_display_text(std::size_t& caret);
+    Unicode::StyledText input_display_text(Size& caret);
     bool draw_input(void* edit, IDirect3DDevice9* device, float elapsed);
 
     Client::Session& session_;

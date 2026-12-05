@@ -1,22 +1,23 @@
 #pragma once
+
+#include "common/types.hpp"
 #include "config.hpp"
 #include "renderer.hpp"
 #include <array>
 #include <atomic>
 #include <cstddef>
-#include <cstdint>
 #include <string_view>
 
 namespace SAVi::UnicodeChat {
-    class Feature;
+class Feature;
 }
 
 namespace SAVi::UnicodeInput {
-    class Feature;
+class Feature;
 }
 
 namespace SAVi::UnicodeLabels {
-    class Feature;
+class Feature;
 }
 
 namespace SAVi::Client {
@@ -29,8 +30,8 @@ enum class ObservationState {
 
 struct Observation {
     ObservationState state = ObservationState::not_loaded;
-    std::uint32_t timestamp = 0;
-    std::uint32_t image_size = 0;
+    U32 timestamp = 0;
+    U32 image_size = 0;
     bool chat_bytes_match = false;
     bool label_bytes_match = false;
 };
@@ -56,12 +57,12 @@ Observation observe_loaded_client() noexcept;
 bool install(Session& session) noexcept;
 
 // Chat Window
-inline constexpr std::size_t native_chat_row_limit = 100;
-inline constexpr std::size_t chat_text_byte_limit = 144;
-inline constexpr std::size_t chat_capture_byte_limit = 255;
-inline constexpr std::size_t chat_prefix_byte_limit = 24;
-inline constexpr std::size_t native_chat_split_byte = 72;
-inline constexpr std::size_t native_split_space_tolerance = 12;
+inline constexpr Size native_chat_row_limit = 100;
+inline constexpr Size chat_text_byte_limit = 144;
+inline constexpr Size chat_capture_byte_limit = 255;
+inline constexpr Size chat_prefix_byte_limit = 24;
+inline constexpr Size native_chat_split_byte = 72;
+inline constexpr Size native_split_space_tolerance = 12;
 
 // Lossless owned object representation, including native reserved anchor bytes
 struct ChatRow {
@@ -69,7 +70,7 @@ struct ChatRow {
     int type() const noexcept;
     DWORD text_color() const noexcept;
     DWORD prefix_color() const noexcept;
-    std::int32_t timestamp() const noexcept;
+    I32 timestamp() const noexcept;
     const char* prefix() const noexcept;
     const char* text() const noexcept;
 };
@@ -160,7 +161,7 @@ bool owns_input_window(const InputBinding& binding) noexcept;
 InputAttachResult attach_input_window(Session& session, InputBinding& binding) noexcept;
 InputAttachResult attach_input_window(InputBinding& binding, HWND window, WNDPROC expected) noexcept;
 bool rollback_input_window(InputBinding& binding) noexcept;
-bool project_input(const Session& session, InputBinding& binding, const std::wstring& text, std::size_t caret, std::size_t anchor) noexcept;
+bool project_input(const Session& session, InputBinding& binding, const std::wstring& text, Size caret, Size anchor) noexcept;
 void close_input(void* owner);
 void scroll_chat_to_bottom();
 
@@ -204,7 +205,7 @@ class InputFrame {
 bool input_sprite_matches(void* sprite, IDirect3DDevice9* device);
 
 // 3D Labels
-inline constexpr std::size_t label_byte_limit = 2047;
+inline constexpr Size label_byte_limit = 2047;
 struct LabelDraw {
     void* fonts;
     void* sprite;
@@ -231,7 +232,7 @@ struct Session {
         bool labels = false;
     } features;
     InstallReport report;
-    std::uintptr_t module_base = 0;
+    UPtr module_base = 0;
     std::atomic_bool hooks_are_active{false};
     bool published = false;
     bool long_messages = false;

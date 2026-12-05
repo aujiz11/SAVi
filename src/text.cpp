@@ -1,4 +1,5 @@
 #include "text.hpp"
+#include "common/types.hpp"
 #include "logger.hpp"
 
 #include <windows.h>
@@ -10,11 +11,11 @@
 namespace SAVi::Unicode {
 namespace {
 
-constexpr std::size_t color_digit_count = 6;
-constexpr std::size_t color_tag_length = color_digit_count + 2;
+constexpr Size color_digit_count = 6;
+constexpr Size color_tag_length = color_digit_count + 2;
 
 TextResult reject_text(TextStatus status, DWORD error_code = ERROR_SUCCESS) noexcept {
-    static std::array<Logger::OnceNotice, static_cast<std::size_t>(TextStatus::unavailable) + 1> rejection_notices;
+    static std::array<Logger::OnceNotice, static_cast<Size>(TextStatus::unavailable) + 1> rejection_notices;
     const char* reason = nullptr;
 
     switch (status) {
@@ -40,7 +41,7 @@ TextResult reject_text(TextStatus status, DWORD error_code = ERROR_SUCCESS) noex
         return {status, {}};
     }
 
-    auto& notice = rejection_notices[static_cast<std::size_t>(status)];
+    auto& notice = rejection_notices[static_cast<Size>(status)];
     if (error_code != ERROR_SUCCESS) {
         notice.write_code(Logger::Level::warning, "Text", reason, error_code);
     } else {
@@ -62,7 +63,7 @@ int hex_digit_value(wchar_t value) noexcept {
     return -1;
 }
 
-bool parse_color_tag(std::wstring_view input, std::uint32_t& rgb) noexcept {
+bool parse_color_tag(std::wstring_view input, U32& rgb) noexcept {
     if (input.size() < color_tag_length) {
         return false;
     }
@@ -70,27 +71,27 @@ bool parse_color_tag(std::wstring_view input, std::uint32_t& rgb) noexcept {
         return false;
     }
 
-    std::uint32_t parsed_rgb = 0;
-    for (std::size_t digit_index = 1; digit_index <= color_digit_count; ++digit_index) {
+    U32 parsed_rgb = 0;
+    for (Size digit_index = 1; digit_index <= color_digit_count; ++digit_index) {
         const int digit = hex_digit_value(input[digit_index]);
         if (digit < 0) {
             return false;
         }
-        parsed_rgb = (parsed_rgb << 4) | static_cast<std::uint32_t>(digit);
+        parsed_rgb = (parsed_rgb << 4) | static_cast<U32>(digit);
     }
 
     rgb = parsed_rgb;
     return true;
 }
 
-StyledText parse_color_spans(std::wstring_view decoded, std::uint32_t default_argb) {
+StyledText parse_color_spans(std::wstring_view decoded, U32 default_argb) {
     StyledText styled_text;
     styled_text.text.reserve(decoded.size());
     const auto default_alpha = default_argb & 0xff000000u;
     auto active_argb = default_argb;
 
-    for (std::size_t input_position = 0; input_position < decoded.size();) {
-        std::uint32_t tag_rgb = 0;
+    for (Size input_position = 0; input_position < decoded.size();) {
+        U32 tag_rgb = 0;
         if (parse_color_tag(decoded.substr(input_position), tag_rgb)) {
             active_argb = default_alpha | tag_rgb;
             input_position += color_tag_length;
@@ -98,7 +99,7 @@ StyledText parse_color_spans(std::wstring_view decoded, std::uint32_t default_ar
         }
 
         // Malformed tags remain literal, span offsets count UTF-16 code units
-        const auto output_position = static_cast<std::uint32_t>(styled_text.text.size());
+        const auto output_position = static_cast<U32>(styled_text.text.size());
         if (styled_text.colors.empty() || styled_text.colors.back().argb != active_argb) {
             styled_text.colors.push_back({output_position, 0, active_argb});
         }
@@ -114,7 +115,7 @@ StyledText parse_color_spans(std::wstring_view decoded, std::uint32_t default_ar
 
 } // namespace
 
-TextResult decode_text(std::string_view bytes, std::uint32_t default_argb, std::size_t verified_limit) noexcept {
+TextResult decode_text(std::string_view bytes, U32 default_argb, Size verified_limit) noexcept {
     if (bytes.size() > verified_limit || bytes.size() > max_input_bytes) {
         return reject_text(TextStatus::too_long);
     }
@@ -132,7 +133,7 @@ TextResult decode_text(std::string_view bytes, std::uint32_t default_argb, std::
             return reject_text(TextStatus::invalid_bytes, GetLastError());
         }
 
-        std::wstring decoded(static_cast<std::size_t>(required_code_units), L'\0');
+        std::wstring decoded(static_cast<Size>(required_code_units), L'\0');
         const int converted_code_units =
             MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), input_byte_count, decoded.data(), required_code_units);
 
@@ -147,7 +148,7 @@ TextResult decode_text(std::string_view bytes, std::uint32_t default_argb, std::
     }
 }
 
-Utf8Result encode_text(std::wstring_view text, std::size_t byte_limit) noexcept {
+Utf8Result encode_text(std::wstring_view text, Size byte_limit) noexcept {
     if (text.size() > max_input_bytes) {
         return {TextStatus::too_long, {}};
     }
@@ -163,10 +164,10 @@ Utf8Result encode_text(std::wstring_view text, std::size_t byte_limit) noexcept 
         if (!required) {
             return {TextStatus::invalid_utf16, {}};
         }
-        if (static_cast<std::size_t>(required) > byte_limit || static_cast<std::size_t>(required) > max_input_bytes) {
+        if (static_cast<Size>(required) > byte_limit || static_cast<Size>(required) > max_input_bytes) {
             return {TextStatus::too_long, {}};
         }
-        std::string bytes(static_cast<std::size_t>(required), '\0');
+        std::string bytes(static_cast<Size>(required), '\0');
         if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), length, bytes.data(), required, nullptr, nullptr) != required) {
             return {TextStatus::invalid_utf16, {}};
         }

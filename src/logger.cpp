@@ -1,4 +1,5 @@
 #include "logger.hpp"
+#include "common/types.hpp"
 #include "version.hpp"
 
 #include <windows.h>
@@ -99,7 +100,7 @@ std::string format_log_record(Level level, const char* component, const char* me
     const std::string message_text = message ? message : "";
     const auto last_content_index = message_text.find_last_not_of("\r\n");
     if (last_content_index != std::string::npos) {
-        for (std::size_t index = 0; index <= last_content_index; ++index) {
+        for (Size index = 0; index <= last_content_index; ++index) {
             const char character = message_text[index];
             record += character == '\r' || character == '\n' ? ' ' : character;
         }
@@ -165,7 +166,7 @@ void write(Level level, const char* component, const char* message) noexcept {
     }
 }
 
-void write_code(Level level, const char* component, const char* message, std::uint32_t code) noexcept {
+void write_code(Level level, const char* component, const char* message, U32 code) noexcept {
     LastErrorScope caller_error;
     std::array<char, 768> diagnostic{};
     std::snprintf(diagnostic.data(), diagnostic.size(), "%s (code=0x%08lx).", message ? message : "Operation failed", static_cast<unsigned long>(code));
@@ -178,7 +179,7 @@ void OnceNotice::write(Level level, const char* component, const char* message) 
     }
 }
 
-void OnceNotice::write_code(Level level, const char* component, const char* message, std::uint32_t code) noexcept {
+void OnceNotice::write_code(Level level, const char* component, const char* message, U32 code) noexcept {
     if (!reported_.test(std::memory_order_relaxed) && !reported_.test_and_set(std::memory_order_relaxed)) {
         Logger::write_code(level, component, message, code);
     }

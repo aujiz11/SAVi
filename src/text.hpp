@@ -1,7 +1,7 @@
 #pragma once
 
-#include <cstddef>
-#include <cstdint>
+#include "common/types.hpp"
+
 #include <array>
 #include <string>
 #include <string_view>
@@ -20,9 +20,9 @@ enum class TextStatus {
 };
 
 struct ColorSpan {
-    std::uint32_t start = 0;
-    std::uint32_t length = 0;
-    std::uint32_t argb = 0;
+    U32 start = 0;
+    U32 length = 0;
+    U32 argb = 0;
 
     bool operator==(const ColorSpan&) const = default;
 };
@@ -45,9 +45,9 @@ struct Utf8Result {
     std::string bytes;
 };
 
-inline constexpr std::size_t max_input_bytes = 64 * 1024;
+inline constexpr Size max_input_bytes = 64 * 1024;
 
-TextResult decode_text(std::string_view bytes, std::uint32_t default_argb, std::size_t verified_limit) noexcept;
-Utf8Result encode_text(std::wstring_view text, std::size_t byte_limit) noexcept;
+TextResult decode_text(std::string_view bytes, U32 default_argb, Size verified_limit) noexcept;
+Utf8Result encode_text(std::wstring_view text, Size byte_limit) noexcept;
 
 } // namespace SAVi::Unicode

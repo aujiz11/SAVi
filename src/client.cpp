@@ -1,4 +1,5 @@
 #include "client.hpp"
+#include "common/types.hpp"
 #include "common/scope_exit.hpp"
 #include "unicode_chat.hpp"
 #include "unicode_input.hpp"
@@ -24,12 +25,12 @@
 namespace SAVi::Client {
 namespace {
 template <class T>
-bool read_native_field(const void* owner, std::uintptr_t offset, T& result) noexcept {
+bool read_native_field(const void* owner, UPtr offset, T& result) noexcept {
     if (!owner) {
         return false;
     }
-    const auto owner_address = reinterpret_cast<std::uintptr_t>(owner);
-    if (offset > std::numeric_limits<std::uintptr_t>::max() - owner_address) {
+    const auto owner_address = reinterpret_cast<UPtr>(owner);
+    if (offset > std::numeric_limits<UPtr>::max() - owner_address) {
         return false;
     }
     SIZE_T read = 0;
@@ -47,14 +48,14 @@ bool read_native_field(const void* owner, std::uintptr_t offset, T& result) noex
     return true;
 }
 
-template <std::size_t N>
+template <Size N>
 bool copy_native_string(const char* source, std::array<char, N>& copy, std::string_view& result) noexcept {
     if (!source) {
         return false;
     }
-    std::size_t copied_byte_count = 0;
+    Size copied_byte_count = 0;
     while (copied_byte_count < copy.size()) {
-        const auto address = reinterpret_cast<std::uintptr_t>(source) + copied_byte_count;
+        const auto address = reinterpret_cast<UPtr>(source) + copied_byte_count;
         const auto read_byte_count = std::min(copy.size() - copied_byte_count, 4096u - (address & 4095u));
         SIZE_T bytes_read = 0;
         if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), copy.data() + copied_byte_count, read_byte_count, &bytes_read) ||
@@ -62,7 +63,7 @@ bool copy_native_string(const char* source, std::array<char, N>& copy, std::stri
             return false;
         }
         if (const auto* terminator = static_cast<const char*>(std::memchr(copy.data() + copied_byte_count, 0, read_byte_count))) {
-            result = {copy.data(), static_cast<std::size_t>(terminator - copy.data())};
+            result = {copy.data(), static_cast<Size>(terminator - copy.data())};
             return true;
         }
         copied_byte_count += read_byte_count;
@@ -71,78 +72,71 @@ bool copy_native_string(const char* source, std::array<char, N>& copy, std::stri
 }
 
 template <class T>
-bool write_native_field(void* owner, std::uintptr_t offset, const T& value) noexcept {
+bool write_native_field(void* owner, UPtr offset, const T& value) noexcept {
     if (!owner) {
         return false;
     }
     SIZE_T written = 0;
-    return WriteProcessMemory(GetCurrentProcess(), static_cast<unsigned char*>(owner) + offset, &value, sizeof(value), &written) && written == sizeof(value);
+    return WriteProcessMemory(GetCurrentProcess(), static_cast<U8*>(owner) + offset, &value, sizeof(value), &written) && written == sizeof(value);
 }
 
 // Verified DL-R1 identity and live sites
 inline constexpr DWORD dl_timestamp = 0x5a6a3130;
 inline constexpr DWORD dl_image_size = 0x2be000;
 inline constexpr DWORD dl_entry_rva = 0xfdb60;
-inline constexpr std::uintptr_t chat_render_rva = 0x673b0;
-inline constexpr std::uintptr_t label_draw_rva = 0x6b6d0;
-inline constexpr std::uintptr_t chat_add_rva = 0x67650;
-inline constexpr std::uintptr_t chat_entry_rva = 0x66ee0;
-inline constexpr std::uintptr_t chat_direct_call_rva = 0x67927;
-inline constexpr std::uintptr_t chat_cached_call_rva = 0x67a3d;
-inline constexpr std::uintptr_t chat_direct_return_rva = 0x6792c;
-inline constexpr std::uintptr_t chat_cached_return_rva = 0x67a42;
-inline constexpr std::uintptr_t font_description_rva = 0x737c0;
-inline constexpr std::uintptr_t font_metrics_rva = 0x737e0;
-inline constexpr std::uintptr_t label_begin_rva = 0x6b6b0;
-inline constexpr std::uintptr_t label_end_rva = 0x6b6c0;
-inline constexpr std::uintptr_t label_font_call_rva = 0x6b821;
-inline constexpr std::uintptr_t scrollbar_position_offset = 0x8e;
-inline constexpr std::uintptr_t gta_screen_width_rva = 0x817044;
-inline constexpr std::array<unsigned char, 14> chat_render_bytes = {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8, 0x83, 0xec, 0x70, 0x53, 0x55, 0x56, 0x8b, 0xf1};
-inline constexpr std::array<unsigned char, 11> label_draw_bytes = {0x83, 0xec, 0x64, 0x53, 0x56, 0x57, 0x8b, 0xf9, 0x83, 0x3f, 0x00};
+inline constexpr UPtr chat_render_rva = 0x673b0;
+inline constexpr UPtr label_draw_rva = 0x6b6d0;
+inline constexpr UPtr chat_add_rva = 0x67650;
+inline constexpr UPtr chat_entry_rva = 0x66ee0;
+inline constexpr UPtr chat_direct_call_rva = 0x67927;
+inline constexpr UPtr chat_cached_call_rva = 0x67a3d;
+inline constexpr UPtr chat_direct_return_rva = 0x6792c;
+inline constexpr UPtr chat_cached_return_rva = 0x67a42;
+inline constexpr UPtr font_description_rva = 0x737c0;
+inline constexpr UPtr font_metrics_rva = 0x737e0;
+inline constexpr UPtr label_begin_rva = 0x6b6b0;
+inline constexpr UPtr label_end_rva = 0x6b6c0;
+inline constexpr UPtr label_font_call_rva = 0x6b821;
+inline constexpr UPtr scrollbar_position_offset = 0x8e;
+inline constexpr UPtr gta_screen_width_rva = 0x817044;
+inline constexpr ByteArray<14> chat_render_bytes = {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8, 0x83, 0xec, 0x70, 0x53, 0x55, 0x56, 0x8b, 0xf1};
+inline constexpr ByteArray<11> label_draw_bytes = {0x83, 0xec, 0x64, 0x53, 0x56, 0x57, 0x8b, 0xf9, 0x83, 0x3f, 0x00};
 
-inline constexpr std::array<unsigned char, 16> fonts_lost_bytes = {
-    0x56, 0x8b, 0xf1, 0x8b, 0x06, 0x8b, 0x08, 0x50, 0xff, 0x51, 0x40, 0x8b, 0x46, 0x04, 0x8b, 0x10};
-inline constexpr std::array<unsigned char, 16> fonts_reset_bytes = {
-    0x56, 0x8b, 0xf1, 0x8b, 0x06, 0x8b, 0x08, 0x50, 0xff, 0x51, 0x44, 0x8b, 0x46, 0x04, 0x8b, 0x10};
-inline constexpr std::array<unsigned char, 16> font_description_bytes = {
-    0x8b, 0x44, 0x24, 0x04, 0x8b, 0x40, 0x04, 0x8b, 0x08, 0x89, 0x44, 0x24, 0x04, 0xff, 0x61, 0x14};
-inline constexpr std::array<unsigned char, 16> font_metrics_bytes = {
-    0x8b, 0x44, 0x24, 0x04, 0x8b, 0x40, 0x04, 0x8b, 0x08, 0x89, 0x44, 0x24, 0x04, 0xff, 0x61, 0x1c};
-inline constexpr std::array<unsigned char, 16> little_draw_bytes = {
-    0x51, 0x56, 0x57, 0x8b, 0x7c, 0x24, 0x14, 0x85, 0xff, 0x8b, 0xf1, 0x0f, 0x84, 0x56, 0x01, 0x00};
-inline constexpr std::array<unsigned char, 16> label_begin_bytes = {
-    0x8b, 0x41, 0x04, 0x85, 0xc0, 0x74, 0x08, 0x8b, 0x08, 0x6a, 0x10, 0x50, 0xff, 0x51, 0x20, 0xc3};
-inline constexpr std::array<unsigned char, 14> label_end_bytes = {0x8b, 0x41, 0x04, 0x85, 0xc0, 0x74, 0x06, 0x8b, 0x08, 0x50, 0xff, 0x51, 0x2c, 0xc3};
-inline constexpr std::array<unsigned char, 5> label_font_call_bytes = {0xe8, 0xfa, 0xf6, 0xff, 0xff};
-inline constexpr std::array<unsigned char, 16> chat_add_bytes = {
-    0x55, 0x56, 0x8b, 0xe9, 0x57, 0x8d, 0xbd, 0x32, 0x01, 0x00, 0x00, 0x8d, 0xb5, 0x2e, 0x02, 0x00};
-inline constexpr std::array<unsigned char, 15> chat_entry_bytes = {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8, 0x81, 0xec, 0x0c, 0x02, 0x00, 0x00, 0x53, 0x8b, 0xd9};
-inline constexpr std::array<unsigned char, 5> chat_direct_call_bytes = {0xe8, 0x84, 0xfa, 0xff, 0xff};
-inline constexpr std::array<unsigned char, 5> chat_cached_call_bytes = {0xe8, 0x6e, 0xf9, 0xff, 0xff};
+inline constexpr ByteArray<16> fonts_lost_bytes = {0x56, 0x8b, 0xf1, 0x8b, 0x06, 0x8b, 0x08, 0x50, 0xff, 0x51, 0x40, 0x8b, 0x46, 0x04, 0x8b, 0x10};
+inline constexpr ByteArray<16> fonts_reset_bytes = {0x56, 0x8b, 0xf1, 0x8b, 0x06, 0x8b, 0x08, 0x50, 0xff, 0x51, 0x44, 0x8b, 0x46, 0x04, 0x8b, 0x10};
+inline constexpr ByteArray<16> font_description_bytes = {0x8b, 0x44, 0x24, 0x04, 0x8b, 0x40, 0x04, 0x8b, 0x08, 0x89, 0x44, 0x24, 0x04, 0xff, 0x61, 0x14};
+inline constexpr ByteArray<16> font_metrics_bytes = {0x8b, 0x44, 0x24, 0x04, 0x8b, 0x40, 0x04, 0x8b, 0x08, 0x89, 0x44, 0x24, 0x04, 0xff, 0x61, 0x1c};
+inline constexpr ByteArray<16> little_draw_bytes = {0x51, 0x56, 0x57, 0x8b, 0x7c, 0x24, 0x14, 0x85, 0xff, 0x8b, 0xf1, 0x0f, 0x84, 0x56, 0x01, 0x00};
+inline constexpr ByteArray<16> label_begin_bytes = {0x8b, 0x41, 0x04, 0x85, 0xc0, 0x74, 0x08, 0x8b, 0x08, 0x6a, 0x10, 0x50, 0xff, 0x51, 0x20, 0xc3};
+inline constexpr ByteArray<14> label_end_bytes = {0x8b, 0x41, 0x04, 0x85, 0xc0, 0x74, 0x06, 0x8b, 0x08, 0x50, 0xff, 0x51, 0x2c, 0xc3};
+inline constexpr ByteArray<5> label_font_call_bytes = {0xe8, 0xfa, 0xf6, 0xff, 0xff};
+inline constexpr ByteArray<16> chat_add_bytes = {0x55, 0x56, 0x8b, 0xe9, 0x57, 0x8d, 0xbd, 0x32, 0x01, 0x00, 0x00, 0x8d, 0xb5, 0x2e, 0x02, 0x00};
+inline constexpr ByteArray<15> chat_entry_bytes = {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8, 0x81, 0xec, 0x0c, 0x02, 0x00, 0x00, 0x53, 0x8b, 0xd9};
+inline constexpr ByteArray<5> chat_direct_call_bytes = {0xe8, 0x84, 0xfa, 0xff, 0xff};
+inline constexpr ByteArray<5> chat_cached_call_bytes = {0xe8, 0x6e, 0xf9, 0xff, 0xff};
 
-inline constexpr std::uintptr_t input_open_rva = 0x68ec0;
-inline constexpr std::uintptr_t input_close_rva = 0x68fc0;
-inline constexpr std::uintptr_t input_process_rva = 0x69410;
-inline constexpr std::uintptr_t input_recall_up_rva = 0x69070;
-inline constexpr std::uintptr_t input_recall_down_rva = 0x690e0;
-inline constexpr std::uintptr_t input_refresh_rva = 0x61940;
-inline constexpr std::uintptr_t edit_message_rva = 0x88da0;
-inline constexpr std::uintptr_t edit_render_rva = 0x8ee80;
-inline constexpr std::uintptr_t edit_set_wide_rva = 0x9b9a0;
-inline constexpr std::uintptr_t chat_message_rva = 0x67be0;
-inline constexpr std::uintptr_t chat_prepare_rva = 0xb5c40;
-inline constexpr std::uintptr_t default_command_rva = 0x67f50;
-inline constexpr std::uintptr_t native_window_proc_rva = 0x610d0;
-inline constexpr std::uintptr_t audio_window_proc_rva = 0x69f00;
-inline constexpr std::uintptr_t audio_previous_proc_rva = 0x65ca20;
-inline constexpr std::uintptr_t edit_buffer_offset = 0x4d;
-inline constexpr std::uintptr_t edit_caret_offset = 0x119;
-inline constexpr std::uintptr_t edit_anchor_offset = 0x11e;
+inline constexpr UPtr input_open_rva = 0x68ec0;
+inline constexpr UPtr input_close_rva = 0x68fc0;
+inline constexpr UPtr input_process_rva = 0x69410;
+inline constexpr UPtr input_recall_up_rva = 0x69070;
+inline constexpr UPtr input_recall_down_rva = 0x690e0;
+inline constexpr UPtr input_refresh_rva = 0x61940;
+inline constexpr UPtr edit_message_rva = 0x88da0;
+inline constexpr UPtr edit_render_rva = 0x8ee80;
+inline constexpr UPtr edit_set_wide_rva = 0x9b9a0;
+inline constexpr UPtr chat_message_rva = 0x67be0;
+inline constexpr UPtr chat_prepare_rva = 0xb5c40;
+inline constexpr UPtr default_command_rva = 0x67f50;
+inline constexpr UPtr native_window_proc_rva = 0x610d0;
+inline constexpr UPtr audio_window_proc_rva = 0x69f00;
+inline constexpr UPtr audio_previous_proc_rva = 0x65ca20;
+inline constexpr UPtr edit_buffer_offset = 0x4d;
+inline constexpr UPtr edit_caret_offset = 0x119;
+inline constexpr UPtr edit_anchor_offset = 0x11e;
 
 struct NativeSite {
-    std::uintptr_t rva;
-    std::array<unsigned char, 8> bytes;
+    UPtr rva;
+    ByteArray<8> bytes;
 };
 inline constexpr std::array input_sites = {
     NativeSite{native_window_proc_rva + 5, {0x83, 0xec, 0x10, 0x83, 0xf8, 0x0a, 0x76, 0x08}},
@@ -160,10 +154,10 @@ inline constexpr std::array input_sites = {
     NativeSite{0x5860, {0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x6a, 0xff}},
 };
 
-inline constexpr std::uintptr_t little_draw_rva = 0x6af20;
-inline constexpr std::uintptr_t fonts_lost_rva = 0x6abc0;
-inline constexpr std::uintptr_t fonts_reset_rva = 0x6ac00;
-inline constexpr std::uintptr_t label_font_return_rva = 0x6b826;
+inline constexpr UPtr little_draw_rva = 0x6af20;
+inline constexpr UPtr fonts_lost_rva = 0x6abc0;
+inline constexpr UPtr fonts_reset_rva = 0x6ac00;
+inline constexpr UPtr label_font_return_rva = 0x6b826;
 // ScrCreate3DTextLabel passes 2048 to DecodeString (local RVA 0xf709)
 // Its NUL-terminated output is copied into native pool-owned storage
 
@@ -171,9 +165,9 @@ bool common_sites_match(HMODULE module) noexcept;
 bool label_sites_match(HMODULE module) noexcept;
 bool chat_sites_match(HMODULE module) noexcept;
 bool is_verified_dl_client(HMODULE module) noexcept;
-template <std::size_t N>
-bool matches_live_bytes(HMODULE module, std::uintptr_t rva, const std::array<unsigned char, N>& bytes) noexcept {
-    std::array<unsigned char, N> actual{};
+template <Size N>
+bool matches_live_bytes(HMODULE module, UPtr rva, const ByteArray<N>& bytes) noexcept {
+    ByteArray<N> actual{};
     const bool site_is_verified = read_native_field(module, rva, actual) && actual == bytes;
     if (!site_is_verified) {
         std::array<char, 192> diagnostic{};
@@ -210,7 +204,7 @@ using SpriteGetTransform = HRESULT(WINAPI*)(void*, D3DMATRIX*);
 using SpriteDraw = HRESULT(WINAPI*)(void*, IDirect3DTexture9*, const RECT*, const Vector3*, const Vector3*, D3DCOLOR);
 
 template <class Function>
-Function vtable_method(void* object, std::size_t slot) noexcept {
+Function vtable_method(void* object, Size slot) noexcept {
     return reinterpret_cast<Function>((*static_cast<void***>(object))[slot]);
 }
 
@@ -220,16 +214,16 @@ Session* active_session = nullptr;
 } // namespace
 
 struct HookBinding {
-    std::uintptr_t rva;
+    UPtr rva;
     void* replacement;
     void** original;
     void* target = nullptr;
 };
 struct HookSet {
     std::array<HookBinding, 19> entries{};
-    std::size_t count = 0;
+    Size count = 0;
     bool create(Session& session, HookBinding hook);
-    void rollback(Session& session, std::size_t start) noexcept;
+    void rollback(Session& session, Size start) noexcept;
 };
 static bool register_native_hooks(Session& session, HookSet& hooks);
 static bool activate_native_hooks(Session& session, HMODULE module, const HookSet& hooks);
@@ -237,7 +231,7 @@ static bool register_device_hooks(Session& session, HookSet& hooks);
 static void register_chat_hooks(Session& session, HookSet& hooks);
 static void register_input_hooks(Session& session, HookSet& hooks);
 static void register_label_hooks(Session& session, HookSet& hooks);
-static bool hook_call_succeeded(int status, const char* operation, std::uintptr_t rva) noexcept;
+static bool hook_call_succeeded(int status, const char* operation, UPtr rva) noexcept;
 
 // Client observation and identity
 namespace {
@@ -270,7 +264,7 @@ Observation observe_loaded_client() noexcept {
     if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < static_cast<LONG>(sizeof(dos)) || dos.e_lfanew > 0x100000) {
         return result;
     }
-    if (!read_native_field(reference.module, static_cast<std::uintptr_t>(dos.e_lfanew), nt)) {
+    if (!read_native_field(reference.module, static_cast<UPtr>(dos.e_lfanew), nt)) {
         return result;
     }
     if (nt.Signature != IMAGE_NT_SIGNATURE || nt.FileHeader.Machine != IMAGE_FILE_MACHINE_I386 || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
@@ -282,8 +276,8 @@ Observation observe_loaded_client() noexcept {
         return result;
     }
 
-    std::array<unsigned char, chat_render_bytes.size()> chat{};
-    std::array<unsigned char, label_draw_bytes.size()> label{};
+    ByteArray<chat_render_bytes.size()> chat{};
+    ByteArray<label_draw_bytes.size()> label{};
     result.chat_bytes_match = read_native_field(reference.module, chat_render_rva, chat) && chat == chat_render_bytes;
     result.label_bytes_match = read_native_field(reference.module, label_draw_rva, label) && label == label_draw_bytes;
     result.state = ObservationState::dl_candidate;
@@ -351,7 +345,7 @@ bool file_hash_matches(HMODULE module, const char* expected_hex_digest) noexcept
 
     constexpr char hex[] = "0123456789abcdef";
     std::array<char, 65> actual_hex_digest{};
-    for (std::size_t byte_index = 0; byte_index < digest.size(); ++byte_index) {
+    for (Size byte_index = 0; byte_index < digest.size(); ++byte_index) {
         actual_hex_digest[byte_index * 2] = hex[digest[byte_index] >> 4];
         actual_hex_digest[byte_index * 2 + 1] = hex[digest[byte_index] & 15];
     }
@@ -433,14 +427,14 @@ bool read_font_metrics(const Session& client_runtime, void* font, FontDesc& font
         font_notice.write(Logger::Level::warning, "Client", "Native font object is missing, font access rejected.");
         return false;
     }
-    if (reinterpret_cast<std::uintptr_t>(vtable_method<FontGetDescription>(font, 5)) != client_runtime.module_base + font_description_rva ||
-        reinterpret_cast<std::uintptr_t>(vtable_method<FontGetMetrics>(font, 7)) != client_runtime.module_base + font_metrics_rva) {
+    if (reinterpret_cast<UPtr>(vtable_method<FontGetDescription>(font, 5)) != client_runtime.module_base + font_description_rva ||
+        reinterpret_cast<UPtr>(vtable_method<FontGetMetrics>(font, 7)) != client_runtime.module_base + font_metrics_rva) {
         font_notice.write(Logger::Level::warning, "Client", "Native font dispatch differs from verified DL-R1 wrappers, font access rejected.");
         return false;
     }
     const HRESULT description_result = vtable_method<FontGetDescription>(font, 5)(font, &font_description);
     if (FAILED(description_result)) {
-        font_notice.write_code(Logger::Level::warning, "Client", "Native font GetDescription", static_cast<std::uint32_t>(description_result));
+        font_notice.write_code(Logger::Level::warning, "Client", "Native font GetDescription", static_cast<U32>(description_result));
         return false;
     }
     if (!vtable_method<FontGetMetrics>(font, 7)(font, &font_metrics)) {
@@ -461,12 +455,12 @@ bool read_screen_sprite_device(void* sprite, Microsoft::WRL::ComPtr<IDirect3DDev
     D3DMATRIX transform{};
     const HRESULT device_result = vtable_method<SpriteGetDevice>(sprite, 3)(sprite, device.GetAddressOf());
     if (FAILED(device_result)) {
-        sprite_notice.write_code(Logger::Level::warning, "Client", "Native sprite GetDevice", static_cast<std::uint32_t>(device_result));
+        sprite_notice.write_code(Logger::Level::warning, "Client", "Native sprite GetDevice", static_cast<U32>(device_result));
         return false;
     }
     const HRESULT transform_result = vtable_method<SpriteGetTransform>(sprite, 4)(sprite, &transform);
     if (FAILED(transform_result)) {
-        sprite_notice.write_code(Logger::Level::warning, "Client", "Native sprite GetTransform", static_cast<std::uint32_t>(transform_result));
+        sprite_notice.write_code(Logger::Level::warning, "Client", "Native sprite GetTransform", static_cast<U32>(transform_result));
         return false;
     }
 
@@ -510,7 +504,7 @@ static_assert(sizeof(ChatRow) == sizeof(NativeChatRow));
 static_assert(sizeof(ChatSnapshot) == sizeof(SAMP::CChat::m_entry));
 
 template <class T>
-static T row_value(const ChatRow& row, std::size_t offset) noexcept {
+static T row_value(const ChatRow& row, Size offset) noexcept {
     T value{};
     std::memcpy(&value, row.storage.data() + offset, sizeof(value));
     return value;
@@ -524,8 +518,8 @@ DWORD ChatRow::text_color() const noexcept {
 DWORD ChatRow::prefix_color() const noexcept {
     return row_value<DWORD>(*this, offsetof(NativeChatRow, m_prefixColor));
 }
-std::int32_t ChatRow::timestamp() const noexcept {
-    return row_value<std::int32_t>(*this, offsetof(NativeChatRow, m_timestamp));
+I32 ChatRow::timestamp() const noexcept {
+    return row_value<I32>(*this, offsetof(NativeChatRow, m_timestamp));
 }
 const char* ChatRow::prefix() const noexcept {
     return reinterpret_cast<const char*>(storage.data()) + offsetof(NativeChatRow, m_szPrefix);
@@ -544,7 +538,7 @@ bool view_chat_prefix(const ChatRow& row, std::string_view& result) noexcept {
     if (!end) {
         return false;
     }
-    result = {row.prefix(), static_cast<std::size_t>(end - row.prefix())};
+    result = {row.prefix(), static_cast<Size>(end - row.prefix())};
     return true;
 }
 bool view_chat_row_text(const ChatRow& row, std::string_view& result) noexcept {
@@ -555,7 +549,7 @@ bool view_chat_row_text(const ChatRow& row, std::string_view& result) noexcept {
     if (!end) {
         return false;
     }
-    result = {text, static_cast<std::size_t>(end - text)};
+    result = {text, static_cast<Size>(end - text)};
     return true;
 }
 
@@ -703,7 +697,7 @@ static void __fastcall chat_add_hook(SAMP::CChat* chat, void*, int type, const c
 }
 static void __fastcall chat_render_hook(SAMP::CChat* chat, void*) noexcept {
     auto& session = *active_session;
-    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+    const auto caller = reinterpret_cast<UPtr>(_ReturnAddress());
     if (session.hooks_are_active.load(std::memory_order_acquire) && session.features.chat &&
         (caller == session.module_base + chat_cached_return_rva || caller == session.module_base + chat_direct_return_rva) && session.chat &&
         session.chat->draw(chat) == DrawResult::suppress_native_draw) {
@@ -798,17 +792,16 @@ static bool probe_input_chain(HWND window, WNDPROC predecessor) noexcept {
 }
 
 static bool audio_sites_match(HMODULE module) noexcept {
-    const auto base = reinterpret_cast<std::uintptr_t>(module);
-    std::array<unsigned char, 24> entry{0x6a, 0xff, 0x68, 0, 0, 0, 0, 0x64, 0xa1, 0, 0, 0, 0, 0x50, 0x81, 0xec, 0xe4, 0x03, 0, 0, 0x53, 0x55, 0x56, 0x57};
+    const auto base = reinterpret_cast<UPtr>(module);
+    ByteArray<24> entry{0x6a, 0xff, 0x68, 0, 0, 0, 0, 0x64, 0xa1, 0, 0, 0, 0, 0x50, 0x81, 0xec, 0xe4, 0x03, 0, 0, 0x53, 0x55, 0x56, 0x57};
     const auto handler = base + 0xdc1d8;
     std::memcpy(entry.data() + 3, &handler, sizeof(handler));
-    std::array<unsigned char, 30> forwarding{
+    ByteArray<30> forwarding{
         0x8b, 0xac, 0x24, 0x10, 0x04, 0, 0, 0x8b, 0x84, 0x24, 0x08, 0x04, 0, 0, 0x8b, 0x0d, 0, 0, 0, 0, 0x57, 0x55, 0x53, 0x50, 0x51, 0xe9, 0x3a, 0x17, 0, 0};
     const auto previous = base + audio_previous_proc_rva;
     std::memcpy(forwarding.data() + 16, &previous, sizeof(previous));
     return matches_live_bytes(module, audio_window_proc_rva, entry) && matches_live_bytes(module, 0x69f5b, forwarding) &&
-        matches_live_bytes(module, 0x6b6b3, std::array<unsigned char, 6>{0xe8, 0xa2, 0xfa, 0x64, 0, 0xc3}) &&
-        matches_live_bytes(module, 0x6b6d2, std::array<unsigned char, 3>{0xc2, 0x10, 0});
+        matches_live_bytes(module, 0x6b6b3, ByteArray<6>{0xe8, 0xa2, 0xfa, 0x64, 0, 0xc3}) && matches_live_bytes(module, 0x6b6d2, ByteArray<3>{0xc2, 0x10, 0});
 }
 
 static bool audio_chain_unchanged(const InputBinding& binding) noexcept {
@@ -820,7 +813,7 @@ static bool audio_chain_unchanged(const InputBinding& binding) noexcept {
 static bool verify_audio_chain(HWND window, WNDPROC predecessor, HMODULE& module, WNDPROC& downstream) noexcept {
     ModuleReference reference;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(predecessor), &reference.module) ||
-        reinterpret_cast<std::uintptr_t>(predecessor) != reinterpret_cast<std::uintptr_t>(reference.module) + audio_window_proc_rva) {
+        reinterpret_cast<UPtr>(predecessor) != reinterpret_cast<UPtr>(reference.module) + audio_window_proc_rva) {
         return false;
     }
     if (reference.module != pinned_audio_module && !file_hash_matches(reference.module, "402a2b8add67bd18c5922c5aa3d552e737fe6c6903e4b2868728ad6de1d239f4")) {
@@ -847,9 +840,9 @@ static bool verify_audio_chain(HWND window, WNDPROC predecessor, HMODULE& module
 
 static BOOL WINAPI input_peek_message(LPMSG message, HWND window, UINT first, UINT last, UINT flags) noexcept {
     const auto& input = active_session->input_binding;
-    const auto game = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    const auto game = reinterpret_cast<UPtr>(GetModuleHandleW(nullptr));
     if (input.thread_id.load(std::memory_order_acquire) == GetCurrentThreadId() && input.window && input.previous &&
-        reinterpret_cast<std::uintptr_t>(_ReturnAddress()) == game + 0x348a5d) {
+        reinterpret_cast<UPtr>(_ReturnAddress()) == game + 0x348a5d) {
         return PeekMessageW(message, window, first, last, flags);
     }
     return original_peek_message(message, window, first, last, flags);
@@ -857,9 +850,9 @@ static BOOL WINAPI input_peek_message(LPMSG message, HWND window, UINT first, UI
 
 static LRESULT WINAPI input_dispatch_message(const MSG* message) noexcept {
     const auto& input = active_session->input_binding;
-    const auto game = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    const auto game = reinterpret_cast<UPtr>(GetModuleHandleW(nullptr));
     if (input.thread_id.load(std::memory_order_acquire) == GetCurrentThreadId() && input.window && input.previous &&
-        reinterpret_cast<std::uintptr_t>(_ReturnAddress()) == game + 0x348a82) {
+        reinterpret_cast<UPtr>(_ReturnAddress()) == game + 0x348a82) {
         // Match the W retrieval above. Windows translates for other ANSI windows
         return DispatchMessageW(message);
     }
@@ -1072,12 +1065,11 @@ bool rollback_input_window(InputBinding& input) noexcept {
     input.downstream = nullptr;
     return true;
 }
-bool project_input(const Session& session, InputBinding& binding, const std::wstring& text, std::size_t caret, std::size_t anchor) noexcept {
+bool project_input(const Session& session, InputBinding& binding, const std::wstring& text, Size caret, Size anchor) noexcept {
     const auto set_wide = reinterpret_cast<NativeSetWide>(session.module_base + edit_set_wide_rva);
     const int caret_index = static_cast<int>(caret), anchor_index = static_cast<int>(anchor), first_visible = 0;
-    return set_wide(static_cast<unsigned char*>(binding.edit) + edit_buffer_offset, text.c_str()) &&
-        write_native_field(binding.edit, edit_caret_offset, caret_index) && write_native_field(binding.edit, edit_anchor_offset, anchor_index) &&
-        write_native_field(binding.edit, 0x122, first_visible);
+    return set_wide(static_cast<U8*>(binding.edit) + edit_buffer_offset, text.c_str()) && write_native_field(binding.edit, edit_caret_offset, caret_index) &&
+        write_native_field(binding.edit, edit_anchor_offset, anchor_index) && write_native_field(binding.edit, 0x122, first_visible);
 }
 void close_input(void* owner) {
     static_cast<SAMP::CInput*>(owner)->Close();
@@ -1113,7 +1105,7 @@ const char* prepare_submission(const Session& session, void* native_owner, const
         }
         if (!command &&
             (!read_native_field(owner, offsetof(SAMP::CInput, m_pDefaultCommand), handler) ||
-                reinterpret_cast<std::uintptr_t>(handler) != session.module_base + default_command_rva)) {
+                reinterpret_cast<UPtr>(handler) != session.module_base + default_command_rva)) {
             return "Default chat sender differs from verified DL-R1, draft retained.";
         }
     }
@@ -1333,7 +1325,7 @@ static NativeLabelDraw original_label_draw = nullptr;
 static void __fastcall label_draw_hook(
     SAMP::CFonts* fonts, void*, ID3DXSprite* sprite, const char* text, RECT rect, int flags, DWORD color, BOOL shadow) noexcept {
     auto& session = *active_session;
-    const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+    const auto caller = reinterpret_cast<UPtr>(_ReturnAddress());
     if (session.hooks_are_active.load(std::memory_order_acquire) && session.features.labels && sprite && flags == 0x101 &&
         caller == session.module_base + label_font_return_rva && session.labels && session.labels->draw({fonts, sprite, text, rect, color, shadow})) {
         return;
@@ -1348,7 +1340,7 @@ void register_label_hooks(Session& session, HookSet& hooks) {
 }
 
 // Hook lifecycle and device events
-bool hook_call_succeeded(int status, const char* operation, std::uintptr_t rva) noexcept {
+bool hook_call_succeeded(int status, const char* operation, UPtr rva) noexcept {
     if (status == MH_OK) {
         return true;
     }
@@ -1364,7 +1356,7 @@ bool hook_call_succeeded(int status, const char* operation, std::uintptr_t rva) 
     } else {
         std::snprintf(diagnostic.data(), diagnostic.size(), "%s: %s", operation, MH_StatusToString(static_cast<MH_STATUS>(status)));
     }
-    Logger::write_code(Logger::Level::error, "Hooks", diagnostic.data(), static_cast<std::uint32_t>(status));
+    Logger::write_code(Logger::Level::error, "Hooks", diagnostic.data(), static_cast<U32>(status));
     return false;
 }
 
@@ -1382,7 +1374,7 @@ bool HookSet::create(Session& session, HookBinding hook) {
     entries[count++] = hook;
     return true;
 }
-void HookSet::rollback(Session& session, std::size_t start) noexcept {
+void HookSet::rollback(Session& session, Size start) noexcept {
     while (count > start) {
         MH_RemoveHook(hook_address(session, entries[--count]));
     }
@@ -1439,7 +1431,7 @@ bool activate_native_hooks(Session& candidate, HMODULE client_module, const Hook
         }
     }
     if (activation_succeeded) {
-        for (std::size_t i = 0; i < hooks.count; ++i) {
+        for (Size i = 0; i < hooks.count; ++i) {
             const auto& hook = hooks.entries[i];
             const auto status = MH_QueueEnableHook(hook_address(candidate, hook));
             if (!hook_call_succeeded(status, "MH_QueueEnableHook", hook.rva)) {
@@ -1452,7 +1444,7 @@ bool activate_native_hooks(Session& candidate, HMODULE client_module, const Hook
         activation_succeeded = hook_call_succeeded(MH_ApplyQueued(), "MH_ApplyQueued", 0);
     }
     if (!activation_succeeded) {
-        for (std::size_t i = 0; i < hooks.count; ++i) {
+        for (Size i = 0; i < hooks.count; ++i) {
             MH_DisableHook(hook_address(candidate, hooks.entries[i]));
         }
     }
@@ -1499,29 +1491,29 @@ bool install(Session& session) noexcept {
             const auto game = GetModuleHandleW(nullptr);
             void* peek = nullptr;
             void* dispatch = nullptr;
-            candidate->features.input = matches_live_bytes(game, 0x348a57, std::array<unsigned char, 6>{0xff, 0x15, 0xbc, 0x82, 0x85, 0x00}) &&
-                matches_live_bytes(game, 0x348a7c, std::array<unsigned char, 6>{0xff, 0x15, 0xc0, 0x82, 0x85, 0x00}) &&
-                read_native_field(game, 0x4582bc, peek) && peek == reinterpret_cast<void*>(&PeekMessageA) && read_native_field(game, 0x4582c0, dispatch) &&
+            candidate->features.input = matches_live_bytes(game, 0x348a57, ByteArray<6>{0xff, 0x15, 0xbc, 0x82, 0x85, 0x00}) &&
+                matches_live_bytes(game, 0x348a7c, ByteArray<6>{0xff, 0x15, 0xc0, 0x82, 0x85, 0x00}) && read_native_field(game, 0x4582bc, peek) &&
+                peek == reinterpret_cast<void*>(&PeekMessageA) && read_native_field(game, 0x4582c0, dispatch) &&
                 dispatch == reinterpret_cast<void*>(&DispatchMessageA);
             // The callback's absolute netgame operand is relocated with samp.dll.
-            std::array<unsigned char, 8> default_bytes{0xa1, 0, 0, 0, 0, 0x85, 0xc0, 0x74};
-            const auto netgame_address = reinterpret_cast<std::uintptr_t>(reference.module) + 0x2aca24;
+            ByteArray<8> default_bytes{0xa1, 0, 0, 0, 0, 0x85, 0xc0, 0x74};
+            const auto netgame_address = reinterpret_cast<UPtr>(reference.module) + 0x2aca24;
             std::memcpy(default_bytes.data() + 1, &netgame_address, sizeof(netgame_address));
             candidate->features.input &= matches_live_bytes(reference.module, default_command_rva, default_bytes);
-            std::array<unsigned char, 8> window_bytes{0xa1, 0, 0, 0, 0, 0x83, 0xec, 0x10};
-            const auto state_address = reinterpret_cast<std::uintptr_t>(reference.module) + 0x2aca60;
+            ByteArray<8> window_bytes{0xa1, 0, 0, 0, 0, 0x83, 0xec, 0x10};
+            const auto state_address = reinterpret_cast<UPtr>(reference.module) + 0x2aca60;
             std::memcpy(window_bytes.data() + 1, &state_address, sizeof(state_address));
             candidate->features.input &= matches_live_bytes(reference.module, native_window_proc_rva, window_bytes);
         }
         candidate->long_messages = candidate->features.chat &&
-            matches_live_bytes(reference.module, chat_message_rva, std::array<unsigned char, 8>{0x56, 0x8b, 0x74, 0x24, 0x0c, 0x8b, 0xc6, 0x57}) &&
-            matches_live_bytes(reference.module, chat_prepare_rva, std::array<unsigned char, 8>{0x55, 0x8b, 0xec, 0x81, 0xec, 0x04, 0x08, 0x00}) &&
-            matches_live_bytes(reference.module, 0x66e90, std::array<unsigned char, 8>{0x8b, 0x44, 0x24, 0x04, 0x80, 0x38, 0x00, 0x74});
+            matches_live_bytes(reference.module, chat_message_rva, ByteArray<8>{0x56, 0x8b, 0x74, 0x24, 0x0c, 0x8b, 0xc6, 0x57}) &&
+            matches_live_bytes(reference.module, chat_prepare_rva, ByteArray<8>{0x55, 0x8b, 0xec, 0x81, 0xec, 0x04, 0x08, 0x00}) &&
+            matches_live_bytes(reference.module, 0x66e90, ByteArray<8>{0x8b, 0x44, 0x24, 0x04, 0x80, 0x38, 0x00, 0x74});
         if (!candidate->features.labels && !candidate->features.chat && !candidate->features.input) {
             Logger::write(Logger::Level::warning, "Client", "No surface has verified live sites, original paths retained.");
             return false;
         }
-        candidate->module_base = reinterpret_cast<std::uintptr_t>(reference.module);
+        candidate->module_base = reinterpret_cast<UPtr>(reference.module);
         if (SAMP::GetBase() != candidate->module_base) {
             Logger::write(Logger::Level::warning, "Client", "SAMP-API module base differs from the verified DL-R1 image, hooks disabled.");
             return false;
