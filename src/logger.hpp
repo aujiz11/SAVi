@@ -16,12 +16,12 @@ void write(Level level, const char* component, const char* message) noexcept;
 void write_code(Level level, const char* component, const char* message, std::uint32_t code) noexcept;
 
 class OnceNotice {
-    public:
-        void write(Level level, const char* component, const char* message) noexcept;
-        void write_code(Level level, const char* component, const char* message, std::uint32_t code) noexcept;
+public:
+    void write(Level level, const char* component, const char* message) noexcept;
+    void write_code(Level level, const char* component, const char* message, std::uint32_t code) noexcept;
 
-    private:
-        std::atomic_flag reported_ = ATOMIC_FLAG_INIT;
+private:
+    std::atomic_flag reported_ = ATOMIC_FLAG_INIT;
 };
 
 } // namespace SAVi::Logger

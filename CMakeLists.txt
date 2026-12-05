@@ -59,11 +59,16 @@ set_target_properties(minhook PROPERTIES
 add_subdirectory(src/samp)
 savi_target_settings(savi_samp)
 
-add_library(savi MODULE src/plugin.cpp src/logger.cpp src/client.cpp src/text.cpp src/renderer.cpp src/savi.def
+set(SAVI_SOURCES
+    src/runtime.cpp src/config.cpp src/logger.cpp src/client.cpp
+    src/text.cpp src/renderer.cpp
+    src/unicode_chat.cpp src/unicode_input.cpp src/unicode_labels.cpp)
+
+add_library(savi MODULE src/plugin.cpp ${SAVI_SOURCES} src/savi.def
     "${CMAKE_CURRENT_BINARY_DIR}/generated/version.rc")
 savi_target_settings(savi)
 target_include_directories(savi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(savi PRIVATE SAVi::samp minhook d3d9 dwrite d2d1 windowscodecs ole32 bcrypt shell32)
+target_link_libraries(savi PRIVATE SAVi::samp minhook d3d9 dwrite d2d1 windowscodecs ole32 bcrypt shell32 imm32)
 set_target_properties(savi PROPERTIES OUTPUT_NAME "SAVi" PREFIX "" SUFFIX ".asi")
 
 install(TARGETS savi LIBRARY DESTINATION scripts RUNTIME DESTINATION scripts)
@@ -74,11 +79,10 @@ install(DIRECTORY .agents/ DESTINATION .agents FILES_MATCHING PATTERN "*.md")
 option(SAVI_BUILD_TESTS "Build focused text, D3D9, logger and bootstrap fixtures" OFF)
 if(SAVI_BUILD_TESTS)
     enable_testing()
-    add_executable(savi_fixtures tests/fixtures.cpp src/logger.cpp src/client.cpp src/text.cpp src/renderer.cpp)
+    add_executable(savi_fixtures tests/fixtures.cpp tests/client_fixtures.cpp ${SAVI_SOURCES})
     savi_target_settings(savi_fixtures)
-    target_compile_definitions(savi_fixtures PRIVATE SAVI_FIXTURE_BUILD)
     target_include_directories(savi_fixtures PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/generated")
-    target_link_libraries(savi_fixtures PRIVATE SAVi::samp minhook d3d9 dwrite d2d1 windowscodecs ole32 bcrypt shell32)
+    target_link_libraries(savi_fixtures PRIVATE SAVi::samp minhook d3d9 dwrite d2d1 windowscodecs ole32 bcrypt shell32 imm32)
     target_link_options(savi_fixtures PRIVATE "/WHOLEARCHIVE:$<TARGET_FILE:savi_samp>")
     get_target_property(samp_api_files savi_samp SOURCES)
     set(samp_header_checks)
@@ -94,6 +98,7 @@ if(SAVI_BUILD_TESTS)
     savi_target_settings(savi_samp_header_checks)
     target_link_libraries(savi_samp_header_checks PRIVATE SAVi::samp)
     add_test(NAME text_and_raster COMMAND savi_fixtures text)
+    add_test(NAME unicode_input COMMAND savi_fixtures input)
     add_test(NAME isolated_device COMMAND savi_fixtures device)
     add_test(NAME isolated_logger COMMAND savi_fixtures logger)
     add_test(NAME module_diagnostics COMMAND savi_fixtures diagnostics)

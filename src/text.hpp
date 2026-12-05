@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <array>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,6 +14,8 @@ enum class TextStatus {
     invalid_bytes,
     embedded_nul,
     too_long,
+    invalid_utf16,
+    invalid_control,
     unavailable,
 };
 
@@ -28,7 +31,7 @@ struct StyledText {
     std::wstring text;
     std::vector<ColorSpan> colors;
     bool has_non_ascii = false;
-    
+
     bool operator==(const StyledText&) const = default;
 };
 
@@ -37,8 +40,14 @@ struct TextResult {
     StyledText value;
 };
 
+struct Utf8Result {
+    TextStatus status = TextStatus::unavailable;
+    std::string bytes;
+};
+
 inline constexpr std::size_t max_input_bytes = 64 * 1024;
 
 TextResult decode_text(std::string_view bytes, std::uint32_t default_argb, std::size_t verified_limit) noexcept;
+Utf8Result encode_text(std::wstring_view text, std::size_t byte_limit) noexcept;
 
 } // namespace SAVi::Unicode

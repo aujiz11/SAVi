@@ -1,0 +1,114 @@
+#include "runtime.hpp"
+#include "config.hpp"
+#include "client.hpp"
+#include "unicode_chat.hpp"
+#include "unicode_input.hpp"
+#include "unicode_labels.hpp"
+#include "logger.hpp"
+#include <atomic>
+#include <array>
+#include <cstdio>
+#include <memory>
+#include <utility>
+
+namespace SAVi {
+
+namespace {
+
+std::atomic_flag initialization_started = ATOMIC_FLAG_INIT;
+
+struct AddonRuntime {
+    const Config::Options options;
+    Client::Session session;
+    Unicode::RenderContext rendering;
+    UnicodeChat::Feature chat;
+    UnicodeInput::Feature input;
+    UnicodeLabels::Feature labels;
+    explicit AddonRuntime(Config::Options configured)
+        : options(std::move(configured)), session(options), chat(session, rendering, options.locale),
+          input(session, session.input_binding, rendering, options.locale), labels(session, rendering, options.locale) {
+        session.chat = &chat;
+        session.input = &input;
+        session.labels = &labels;
+        session.rendering = &rendering;
+    }
+};
+
+void log_feature(const char* name, const Client::FeatureReport& report) noexcept {
+    const char* state = "disabled";
+    switch (report.state) {
+    case Client::FeatureState::active:
+        state = "active";
+        break;
+    case Client::FeatureState::unsupported:
+        state = "unsupported";
+        break;
+    case Client::FeatureState::failed:
+        state = "failed";
+        break;
+    default:
+        break;
+    }
+    char message[256]{};
+    std::snprintf(message, sizeof(message), "Feature %s, %s.", state, report.reason);
+    Logger::write(report.state == Client::FeatureState::failed ? Logger::Level::warning : Logger::Level::info, name, message);
+}
+
+const char* observation_name(SAVi::Client::ObservationState state) noexcept {
+    switch (state) {
+    case SAVi::Client::ObservationState::not_loaded:
+        return "not loaded at callback";
+    case SAVi::Client::ObservationState::dl_candidate:
+        return "DL candidate, not verified";
+    case SAVi::Client::ObservationState::unknown:
+    default:
+        return "unknown";
+    }
+}
+
+void log_client_observation(const SAVi::Client::Observation& observed) noexcept {
+    std::array<char, 512> diagnostic{};
+    std::snprintf(
+        diagnostic.data(),
+        diagnostic.size(),
+        "samp.dll: %s, timestamp=%08lx, image_size=%08lx, chat_bytes=%u, label_bytes=%u.",
+        observation_name(observed.state),
+        static_cast<unsigned long>(observed.timestamp),
+        static_cast<unsigned long>(observed.image_size),
+        static_cast<unsigned>(observed.chat_bytes_match),
+        static_cast<unsigned>(observed.label_bytes_match));
+    SAVi::Logger::write(SAVi::Logger::Level::info, "Client", diagnostic.data());
+}
+
+} // namespace
+
+void initialize(HINSTANCE module) noexcept {
+    if (initialization_started.test_and_set(std::memory_order_relaxed)) {
+        return;
+    }
+
+    SAVi::Logger::initialize();
+    SAVi::Logger::write(SAVi::Logger::Level::info, "Bootstrap", "InitializeASI started.");
+    log_client_observation(SAVi::Client::observe_loaded_client());
+
+    try {
+        auto options = Config::read_options(module);
+        Config::log_configuration(options);
+        auto candidate = std::make_unique<AddonRuntime>(std::move(options));
+        const bool unicode_is_active = Client::install(candidate->session);
+        log_feature("UnicodeChat", candidate->session.report.chat);
+        log_feature("UnicodeInput", candidate->session.report.input);
+        log_feature("UnicodeLabels", candidate->session.report.labels);
+        
+        if (candidate->session.published) {
+            candidate.release();
+        }
+        SAVi::Logger::write(
+            SAVi::Logger::Level::info, "Bootstrap", unicode_is_active ? "Unicode addon activated." : "Unicode addon inactive, native paths retained.");
+        SAVi::Logger::write(SAVi::Logger::Level::info, "Bootstrap", "Initialization finished.");
+    } catch (...) {
+        SAVi::Logger::write(SAVi::Logger::Level::error, "Bootstrap", "Initialization unavailable, original paths retained.");
+    }
+}
+
+} // namespace SAVi

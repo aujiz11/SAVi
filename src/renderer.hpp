@@ -10,6 +10,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <list>
@@ -34,11 +35,22 @@ struct TextStyle {
     bool centered = false;
     bool italic = false;
     bool outline = false;
+    bool hit_testing = false;
 
     bool operator==(const TextStyle&) const = default;
 };
 
 struct PreparedText {
+    struct Hit {
+        float x = 0;
+        float y = 0;
+        float width = 0;
+        float height = 0;
+        std::uint32_t position = 0;
+        std::uint32_t length = 0;
+        bool trailing = false;
+    };
+
     float origin_x = 0;
     float origin_y = 0;
     float advance_width = 0;
@@ -50,10 +62,19 @@ struct PreparedText {
     std::vector<std::uint32_t> line_ends;
     std::vector<std::uint32_t> cluster_ends;
     std::vector<std::uint8_t> pixels;
+
+    bool hit_position(std::uint32_t position, Hit& hit) const noexcept;
+    bool hit_point(float x, float y, Hit& hit) const noexcept;
+    bool hit_range(std::uint32_t start, std::uint32_t length, std::vector<Hit>& hits) const noexcept;
+
+    private:
+    friend class Renderer;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout_;
 };
 
 class Renderer {
-    public:
+
+public:
     struct UploadedText {
         std::shared_ptr<const PreparedText> prepared;
         IDirect3DTexture9* texture = nullptr;
@@ -71,6 +92,7 @@ class Renderer {
 
     std::shared_ptr<const PreparedText> prepare(const StyledText& text, const TextStyle& style) noexcept;
     UploadedText upload(const StyledText& text, const TextStyle& style, IDirect3DDevice9* device) noexcept;
+    bool draw_screen(const UploadedText& text, IDirect3DDevice9* device, float x, float y, RECT clip, const std::vector<RECT>& selection, const RECT* caret) noexcept;
 
     void invalidate_device() noexcept;
     void clear_cache() noexcept;
@@ -79,7 +101,7 @@ class Renderer {
         return cache_bytes_;
     }
 
-    private:
+private:
     struct CacheEntry {
         StyledText text;
         TextStyle style;
@@ -110,6 +132,16 @@ class Renderer {
 
     std::list<CacheEntry> cache_;
     std::size_t cache_bytes_ = 0;
+};
+
+struct RenderContext {
+    Renderer renderer;
+    std::atomic<DWORD> render_thread_id{0};
+    std::atomic_bool device_is_lost{false};
+    Logger::OnceNotice thread_notice;
+    bool claim_thread() noexcept;
+    void lost() noexcept;
+    void reset() noexcept;
 };
 
 } // namespace SAVi::Unicode

@@ -4,6 +4,8 @@
 #include <windows.h>
 
 #include <array>
+#include <algorithm>
+#include <cwctype>
 
 namespace SAVi::Unicode {
 namespace {
@@ -24,6 +26,12 @@ TextResult reject_text(TextStatus status, DWORD error_code = ERROR_SUCCESS) noex
         break;
     case TextStatus::too_long:
         reason = "Input exceeds its verified byte limit, decoding rejected";
+        break;
+    case TextStatus::invalid_utf16:
+        reason = "Invalid UTF-16 input, encoding rejected";
+        break;
+    case TextStatus::invalid_control:
+        reason = "Control character in single-line input, edit rejected";
         break;
     case TextStatus::unavailable:
         reason = "Exception during decoding or color-span allocation";
@@ -125,8 +133,9 @@ TextResult decode_text(std::string_view bytes, std::uint32_t default_argb, std::
         }
 
         std::wstring decoded(static_cast<std::size_t>(required_code_units), L'\0');
-        const int converted_code_units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), input_byte_count, decoded.data(), required_code_units);
-       
+        const int converted_code_units =
+            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), input_byte_count, decoded.data(), required_code_units);
+
         if (converted_code_units != required_code_units) {
             const DWORD error_code = converted_code_units == 0 ? GetLastError() : ERROR_SUCCESS;
             return reject_text(TextStatus::invalid_bytes, error_code);
@@ -135,6 +144,35 @@ TextResult decode_text(std::string_view bytes, std::uint32_t default_argb, std::
         return {TextStatus::ready, parse_color_spans(decoded, default_argb)};
     } catch (...) {
         return reject_text(TextStatus::unavailable);
+    }
+}
+
+Utf8Result encode_text(std::wstring_view text, std::size_t byte_limit) noexcept {
+    if (text.size() > max_input_bytes) {
+        return {TextStatus::too_long, {}};
+    }
+    if (text.find(L'\0') != std::wstring_view::npos) {
+        return {TextStatus::embedded_nul, {}};
+    }
+    if (text.empty()) {
+        return {TextStatus::ready, {}};
+    }
+    try {
+        const int length = static_cast<int>(text.size());
+        const int required = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), length, nullptr, 0, nullptr, nullptr);
+        if (!required) {
+            return {TextStatus::invalid_utf16, {}};
+        }
+        if (static_cast<std::size_t>(required) > byte_limit || static_cast<std::size_t>(required) > max_input_bytes) {
+            return {TextStatus::too_long, {}};
+        }
+        std::string bytes(static_cast<std::size_t>(required), '\0');
+        if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), length, bytes.data(), required, nullptr, nullptr) != required) {
+            return {TextStatus::invalid_utf16, {}};
+        }
+        return {TextStatus::ready, std::move(bytes)};
+    } catch (...) {
+        return {TextStatus::unavailable, {}};
     }
 }
 

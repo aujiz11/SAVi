@@ -31,7 +31,7 @@ bool is_valid_text_style(const TextStyle& style) noexcept {
     if (!std::isfinite(style.font_size) || style.font_size < 1 || style.font_size > 256) {
         return false;
     }
-    if (!std::isfinite(style.max_width) || style.max_width < 1 || style.max_width > 4096) {
+    if (!std::isfinite(style.max_width) || style.max_width < 1 || style.max_width > (style.hit_testing ? 16380 : 4096)) {
         return false;
     }
     if (!std::isfinite(style.max_height) || style.max_height < 1 || style.max_height > 4096) {
@@ -165,11 +165,12 @@ bool measure_raster_bounds(const TextStyle& style, const DWRITE_TEXT_METRICS& me
     const float outline_extent = style.outline ? style.shadow_offset : 0;
     const float left = std::floor(std::min(metrics.left, -overhang.left) - outline_extent) - 1;
     const float top = std::floor(std::min(metrics.top, -overhang.top) - outline_extent) - 1;
-    const float right =
-        std::ceil(std::max(metrics.left + metrics.widthIncludingTrailingWhitespace, style.max_width + overhang.right) + style.shadow_offset) + 1;
-    const float bottom = std::ceil(std::max(metrics.top + metrics.height, style.max_height + overhang.bottom) + style.shadow_offset) + 1;
+    const float layout_width = style.hit_testing ? metrics.widthIncludingTrailingWhitespace : style.max_width;
+    const float layout_height = style.hit_testing ? metrics.height : style.max_height;
+    const float right = std::ceil(std::max(metrics.left + metrics.widthIncludingTrailingWhitespace, layout_width + overhang.right) + style.shadow_offset) + 1;
+    const float bottom = std::ceil(std::max(metrics.top + metrics.height, layout_height + overhang.bottom) + style.shadow_offset) + 1;
     if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(right) || !std::isfinite(bottom) || right <= left || bottom <= top ||
-        right - left > 4096 || bottom - top > 4096) {
+        right - left > (style.hit_testing ? 16384 : 4096) || bottom - top > 4096) {
         return false;
     }
     bounds.left_px = left;
@@ -484,6 +485,10 @@ std::shared_ptr<PreparedText> Renderer::rasterize(const StyledText& text, const 
     }
 
     auto prepared_text = std::make_shared<PreparedText>();
+    if (style.hit_testing) {
+        prepared_text->layout_ = layout;
+    }
+
     prepared_text->advance_width = metrics.widthIncludingTrailingWhitespace;
     prepared_text->layout_height = metrics.height;
     RasterBounds bounds;
@@ -535,7 +540,7 @@ std::shared_ptr<PreparedText> Renderer::rasterize(const StyledText& text, const 
 
     std::vector<ComPtr<ID2D1SolidColorBrush>> color_brushes;
     color_brushes.reserve(text.colors.size());
-    
+
     for (const auto& span : text.colors) {
         ComPtr<ID2D1SolidColorBrush> brush;
         if (!renderer_call_succeeded(
@@ -581,4 +586,169 @@ std::shared_ptr<PreparedText> Renderer::rasterize(const StyledText& text, const 
     return prepared_text;
 }
 
+bool Renderer::draw_screen(
+    const UploadedText& text, IDirect3DDevice9* device, float x, float y, RECT clip, const std::vector<RECT>& selection, const RECT* caret) noexcept {
+    if (!device || !text.prepared || !text.texture || GetCurrentThreadId() != render_thread_id_) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<IDirect3DStateBlock9> state;
+    if (FAILED(device->CreateStateBlock(D3DSBT_ALL, state.GetAddressOf())) || FAILED(state->Capture())) {
+        return false;
+    }
+
+    struct RestoreState {
+        IDirect3DStateBlock9* state;
+        ~RestoreState() noexcept {
+            if (state) {
+                state->Apply();
+            }
+        }
+    } restore{state.Get()};
+
+    struct Vertex {
+        float x, y, z, rhw;
+        DWORD color;
+        float u, v;
+    };
+    HRESULT result = S_OK;
+    const auto check = [&](HRESULT value) {
+        if (FAILED(value)) {
+            result = value;
+        }
+    };
+    check(device->SetVertexShader(nullptr));
+    check(device->SetPixelShader(nullptr));
+    check(device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1));
+    check(device->SetRenderState(D3DRS_ZENABLE, FALSE));
+    check(device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE));
+    check(device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE));
+    check(device->SetRenderState(D3DRS_LIGHTING, FALSE));
+    check(device->SetRenderState(D3DRS_FOGENABLE, FALSE));
+    check(device->SetRenderState(D3DRS_STENCILENABLE, FALSE));
+    check(device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE));
+    check(device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE));
+    check(device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA));
+    check(device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA));
+    check(device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD));
+    check(device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE));
+    check(device->SetRenderState(D3DRS_COLORWRITEENABLE, 15));
+    check(device->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE));
+    check(device->SetScissorRect(&clip));
+    check(device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE));
+    check(device->SetTextureStageState(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE));
+    check(device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT));
+    check(device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT));
+    check(device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE));
+    check(device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP));
+    check(device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP));
+    const auto quad = [&](float left, float top, float right, float bottom, DWORD color) {
+        const Vertex vertices[] = {
+            {left - .5f, top - .5f, 0, 1, color, 0, 0},
+            {right - .5f, top - .5f, 0, 1, color, 1, 0},
+            {left - .5f, bottom - .5f, 0, 1, color, 0, 1},
+            {right - .5f, bottom - .5f, 0, 1, color, 1, 1}};
+        if (SUCCEEDED(result)) {
+            check(device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, vertices, sizeof(Vertex)));
+        }
+    };
+    check(device->SetTexture(0, nullptr));
+    check(device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1));
+    check(device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE));
+    check(device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1));
+    check(device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE));
+    for (const auto& rect : selection) {
+        quad(static_cast<float>(rect.left), static_cast<float>(rect.top), static_cast<float>(rect.right), static_cast<float>(rect.bottom), 0xff204880);
+    }
+    if (caret) {
+        quad(static_cast<float>(caret->left), static_cast<float>(caret->top), static_cast<float>(caret->right), static_cast<float>(caret->bottom), 0xffffffff);
+    }
+    check(device->SetTexture(0, text.texture));
+    check(device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE));
+    check(device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE));
+    check(device->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE));
+    check(device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE));
+    check(device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE));
+    check(device->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE));
+    const auto& prepared = *text.prepared;
+    x += prepared.origin_x;
+    y += prepared.origin_y;
+    quad(x, y, x + prepared.width, y + prepared.height, 0xffffffff);
+    const HRESULT restored = state->Apply();
+    restore.state = nullptr;
+    return SUCCEEDED(result) && SUCCEEDED(restored);
+}
+
+bool PreparedText::hit_position(std::uint32_t position, Hit& hit) const noexcept {
+    if (!layout_) {
+        return false;
+    }
+    DWRITE_HIT_TEST_METRICS metrics{};
+    if (FAILED(layout_->HitTestTextPosition(position, FALSE, &hit.x, &hit.y, &metrics))) {
+        return false;
+    }
+    hit.width = metrics.width;
+    hit.height = metrics.height;
+    hit.position = metrics.textPosition;
+    hit.length = metrics.length;
+    hit.trailing = false;
+    return true;
+}
+
+bool PreparedText::hit_point(float x, float y, Hit& hit) const noexcept {
+    if (!layout_) {
+        return false;
+    }
+    BOOL trailing = FALSE, inside = FALSE;
+    DWRITE_HIT_TEST_METRICS metrics{};
+    if (FAILED(layout_->HitTestPoint(x, y, &trailing, &inside, &metrics))) {
+        return false;
+    }
+    hit = {metrics.left, metrics.top, metrics.width, metrics.height, metrics.textPosition, metrics.length, trailing != FALSE};
+    return true;
+}
+
+bool PreparedText::hit_range(std::uint32_t start, std::uint32_t length, std::vector<Hit>& hits) const noexcept {
+    hits.clear();
+    if (!layout_ || !length) {
+        return false;
+    }
+    try {
+        UINT32 count = 0;
+        layout_->HitTestTextRange(start, length, 0, 0, nullptr, 0, &count);
+        std::vector<DWRITE_HIT_TEST_METRICS> metrics(count);
+        if (!count || FAILED(layout_->HitTestTextRange(start, length, 0, 0, metrics.data(), count, &count))) {
+            return false;
+        }
+        for (UINT32 i = 0; i < count; ++i) {
+            const auto& metric = metrics[i];
+            hits.push_back({metric.left, metric.top, metric.width, metric.height, metric.textPosition, metric.length, false});
+        }
+        return true;
+    } catch (...) {
+        hits.clear();
+        return false;
+    }
+}
+
+bool RenderContext::claim_thread() noexcept {
+    DWORD unclaimed = 0;
+    render_thread_id.compare_exchange_strong(unclaimed, GetCurrentThreadId());
+    if (render_thread_id.load() != GetCurrentThreadId()) {
+        thread_notice.write(Logger::Level::warning, "Client", "Callback is outside the claimed render thread, native path retained.");
+        return false;
+    }
+    return true;
+}
+void RenderContext::lost() noexcept {
+    device_is_lost.store(true, std::memory_order_release);
+    if (render_thread_id.load() == GetCurrentThreadId()) {
+        renderer.invalidate_device();
+    }
+}
+void RenderContext::reset() noexcept {
+    const auto thread = render_thread_id.load();
+    if (!thread || thread == GetCurrentThreadId()) {
+        device_is_lost.store(false, std::memory_order_release);
+    }
+}
 } // namespace SAVi::Unicode
