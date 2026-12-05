@@ -73,7 +73,7 @@ set_target_properties(savi PROPERTIES OUTPUT_NAME "SAVi" PREFIX "" SUFFIX ".asi"
 
 install(TARGETS savi LIBRARY DESTINATION scripts RUNTIME DESTINATION scripts)
 install(FILES SAVi.ini DESTINATION scripts)
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/VERSION" README.md THIRD_PARTY_NOTICES.md AGENTS.md DESTINATION .)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/VERSION" LICENSE README.md DESTINATION .)
 install(DIRECTORY .agents/ DESTINATION .agents FILES_MATCHING PATTERN "*.md")
 
 option(SAVI_BUILD_TESTS "Build focused text, D3D9, logger and bootstrap fixtures" OFF)
