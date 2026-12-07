@@ -6,11 +6,11 @@
 
 ## Implemented Features
 
-- Unicode Chat Window with UTF-8 player/server messages, color tags, timestamps and scrollback.
-- Unicode 3D Text Labels with native attachments, distance and line-of-sight behavior.
-- Unicode Chat Input with UTF-16 editing, clipboard, selection, caret and ten-entry history.
-- UTF-8 chat and server commands up to 255 bytes, with oversized edits rejected without losing the draft. Native local commands retain their 128-byte limit.
-- Independent Chat, Input and Labels configuration switches.
+- Unicode Chat Window for player and server messages.
+- Unicode Chat Input and UTF-8 chat/server commands.
+- Unicode 3D Text Labels.
+- Unicode Dialogs across all six styles.
+- Independent configuration for each Unicode feature.
 
 ## Compatibility
 
