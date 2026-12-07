@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstddef>
 #include <string_view>
+#include <imm.h>
 
 namespace SAVi::UnicodeChat {
 class Feature;
@@ -17,6 +18,10 @@ class Feature;
 }
 
 namespace SAVi::UnicodeLabels {
+class Feature;
+}
+
+namespace SAVi::UnicodeDialog {
 class Feature;
 }
 
@@ -49,7 +54,7 @@ struct FeatureReport {
 };
 
 struct InstallReport {
-    FeatureReport chat, input, labels;
+    FeatureReport chat, input, labels, dialog;
 };
 
 Observation observe_loaded_client() noexcept;
@@ -118,9 +123,7 @@ void draw_native_chat_row(void* owner, const ChatViewport& viewport, const ChatR
 void write_chat_bottom(void* owner, LONG bottom) noexcept;
 
 // Chat Input
-struct InputBinding {
-    void* owner = nullptr;
-    void* edit = nullptr;
+struct WindowBinding {
     HWND window = nullptr;
     WNDPROC previous = nullptr;
     WNDPROC restore = nullptr;
@@ -128,6 +131,13 @@ struct InputBinding {
     HMODULE chain_module = nullptr;
     WNDPROC downstream = nullptr;
     std::atomic<DWORD> thread_id{0};
+    HHOOK keyboard_hook = nullptr;
+    unsigned keyboard_users = 0;
+};
+
+struct InputBinding {
+    void* owner = nullptr;
+    void* edit = nullptr;
 };
 
 enum class InputAttachState {
@@ -157,10 +167,21 @@ struct InputRenderContext {
 
 bool input_enabled(void* owner) noexcept;
 bool read_input_edit(void* owner, void*& edit) noexcept;
-bool owns_input_window(const InputBinding& binding) noexcept;
+bool owns_input_window(const WindowBinding& binding) noexcept;
 InputAttachResult attach_input_window(Session& session, InputBinding& binding) noexcept;
-InputAttachResult attach_input_window(InputBinding& binding, HWND window, WNDPROC expected) noexcept;
-bool rollback_input_window(InputBinding& binding) noexcept;
+InputAttachResult attach_window(Session& session, IDirect3DDevice9* device) noexcept;
+InputAttachResult attach_input_window(WindowBinding& binding, HWND window, WNDPROC expected) noexcept;
+bool rollback_input_window(WindowBinding& binding) noexcept;
+enum class TextInputOwner {
+    chat,
+    dialog
+};
+HHOOK start_keyboard_observer(Session& session, TextInputOwner owner) noexcept;
+void stop_keyboard_observer(Session& session, TextInputOwner owner) noexcept;
+bool copy_clipboard_text(const wchar_t* value, SIZE_T capacity_bytes, Size unit_limit, std::wstring& text);
+bool read_clipboard_text(HWND window, Size unit_limit, std::wstring& text);
+bool write_clipboard_text(HWND window, std::wstring_view text);
+bool read_ime_string(HIMC context, DWORD kind, std::wstring& text);
 bool project_input(const Session& session, InputBinding& binding, const std::wstring& text, Size caret, Size anchor) noexcept;
 void close_input(void* owner);
 void scroll_chat_to_bottom();
@@ -204,6 +225,73 @@ class InputFrame {
 
 bool input_sprite_matches(void* sprite, IDirect3DDevice9* device);
 
+struct DialogRequest {
+    void* owner = nullptr;
+    int id = -1;
+    int style = 0;
+    bool server_side = false;
+    std::string caption, body, button1, button2;
+};
+
+struct DialogView {
+    void* owner = nullptr;
+    void* gui = nullptr;
+    void* edit = nullptr;
+    void* list = nullptr;
+    void* body_font = nullptr;
+    IDirect3DDevice9* device = nullptr;
+    RECT rect{};
+    int caption_height = 0;
+    int button_height = 0;
+    int edit_height = 0;
+    RECT list_text_rect{};
+    std::array<int, 4> column_widths{};
+    int selected_row = -1;
+    int id = -1;
+    int style = 0;
+    bool active = false;
+    bool obscured = false;
+};
+
+struct DialogTextDraw {
+    void* font = nullptr;
+    void* sprite = nullptr;
+    const char* text = nullptr;
+    int count = -1;
+    RECT rect{};
+    DWORD flags = 0;
+    DWORD color = 0xffffffff;
+    bool shadow = false;
+    bool body = false;
+};
+
+struct DialogLayout {
+    int width = 0;
+    int height = 0;
+    int button_width = 100;
+    int body_height = 0;
+    int header_height = 0;
+    std::array<int, 4> column_widths{};
+};
+
+struct DialogResponse {
+    int id = -1;
+    int selected_row = -1;
+    char button = 0;
+    U64 generation = 0;
+    std::string bytes;
+};
+
+bool read_dialog_view(const Session& session, void* owner, DialogView& view) noexcept;
+bool dialog_edit_focused(void* edit) noexcept;
+bool read_dialog_style(const Session& session, void* font, const std::wstring& locale, Unicode::TextStyle& style) noexcept;
+bool read_dialog_font(const Session& session, void* gui, unsigned index, void*& font) noexcept;
+bool copy_dialog_text(const char* source, Size limit, std::string& text);
+bool apply_dialog_layout(const Session& session, const DialogView& view, const DialogLayout& layout) noexcept;
+bool synchronize_dialog_rows(
+    const Session& session, const DialogView& view, const std::vector<std::vector<std::string>>& rows, const std::vector<std::string>& headers) noexcept;
+void close_dialog(void* owner, char button);
+
 // 3D Labels
 inline constexpr Size label_byte_limit = 2047;
 struct LabelDraw {
@@ -230,6 +318,7 @@ struct Session {
         bool chat = false;
         bool input = false;
         bool labels = false;
+        bool dialog = false;
     } features;
     InstallReport report;
     UPtr module_base = 0;
@@ -239,7 +328,9 @@ struct Session {
     UnicodeChat::Feature* chat = nullptr;
     UnicodeInput::Feature* input = nullptr;
     UnicodeLabels::Feature* labels = nullptr;
+    UnicodeDialog::Feature* dialog = nullptr;
     Unicode::RenderContext* rendering = nullptr;
+    WindowBinding window_binding;
     InputBinding input_binding;
 };
 

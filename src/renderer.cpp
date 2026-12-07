@@ -40,6 +40,9 @@ bool is_valid_text_style(const TextStyle& style) noexcept {
     if (!std::isfinite(style.max_height) || style.max_height < 1 || style.max_height > 4096) {
         return false;
     }
+    if (!std::isfinite(style.tab_stop_px) || style.tab_stop_px < 0 || style.tab_stop_px > 4096) {
+        return false;
+    }
     return std::isfinite(style.shadow_offset) && style.shadow_offset >= 0 && style.shadow_offset <= 8;
 }
 
@@ -115,6 +118,9 @@ bool build_text_layout(
             format->SetWordWrapping(style.wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP),
             "IDWriteTextFormat::SetWordWrapping",
             failure_notice)) {
+        return false;
+    }
+    if (style.tab_stop_px > 0 && !renderer_call_succeeded(format->SetIncrementalTabStop(style.tab_stop_px), "SetIncrementalTabStop", failure_notice)) {
         return false;
     }
     if (!renderer_call_succeeded(
@@ -317,6 +323,32 @@ bool Renderer::initialize() noexcept {
 
 // CPU preparation and GPU upload.
 
+std::shared_ptr<const PreparedText> Renderer::measure(const StyledText& text, const TextStyle& style) noexcept {
+    if (render_thread_id_ != GetCurrentThreadId() || !dwrite_factory_ || !is_valid_text_style(style) || !is_valid_styled_text(text)) {
+        return {};
+    }
+    try {
+        TextLayoutResources resources;
+        if (!build_text_layout(dwrite_factory_.Get(), font_fallback_.Get(), text, style, resources, raster_notice_)) {
+            return {};
+        }
+        DWRITE_TEXT_METRICS metrics{};
+        if (FAILED(resources.layout->GetMetrics(&metrics))) {
+            return {};
+        }
+        auto result = std::make_shared<PreparedText>();
+        result->advance_width = metrics.widthIncludingTrailingWhitespace;
+        result->layout_height = metrics.height;
+        result->layout_ = resources.layout;
+        if (!collect_layout_breaks(*resources.layout.Get(), *result, raster_notice_)) {
+            return {};
+        }
+        return result;
+    } catch (...) {
+        return {};
+    }
+}
+
 std::shared_ptr<const PreparedText> Renderer::prepare(const StyledText& text, const TextStyle& style) noexcept {
     if (render_thread_id_ != GetCurrentThreadId() || !dwrite_factory_) {
         input_notice_.write(Logger::Level::warning, "Renderer", "Preparation requires the initialized render thread, request skipped.");
@@ -408,8 +440,7 @@ Renderer::UploadedText Renderer::upload(const StyledText& text, const TextStyle&
     }
     D3DLOCKED_RECT locked{};
 
-    if (!renderer_call_succeeded(texture->LockRect(0, &locked, nullptr, 0), "IDirect3DTexture9::LockRect", upload_notice_)) 
-    {
+    if (!renderer_call_succeeded(texture->LockRect(0, &locked, nullptr, 0), "IDirect3DTexture9::LockRect", upload_notice_)) {
         return {};
     }
 
@@ -424,7 +455,7 @@ Renderer::UploadedText Renderer::upload(const StyledText& text, const TextStyle&
 
     copy_straight_alpha_pixels(*prepared, locked);
     const HRESULT unlocked = texture->UnlockRect(0);
-    
+
     unlock_texture.release();
 
     if (!renderer_call_succeeded(unlocked, "IDirect3DTexture9::UnlockRect", upload_notice_)) {

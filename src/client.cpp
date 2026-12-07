@@ -4,6 +4,9 @@
 #include "unicode_chat.hpp"
 #include "unicode_input.hpp"
 #include "unicode_labels.hpp"
+#include "unicode_dialog.hpp"
+#include "samp/CDialog.h"
+#include <cmath>
 #include "logger.hpp"
 #include "samp/sampapi.h"
 #include "samp/CChat.h"
@@ -224,7 +227,7 @@ struct HookBinding {
     void* target = nullptr;
 };
 struct HookSet {
-    std::array<HookBinding, 19> entries{};
+    std::array<HookBinding, 32> entries{};
     Size count = 0;
     bool create(Session& session, HookBinding hook);
     void rollback(Session& session, Size start) noexcept;
@@ -236,6 +239,49 @@ static void register_chat_hooks(Session& session, HookSet& hooks);
 static void register_input_hooks(Session& session, HookSet& hooks);
 static void register_label_hooks(Session& session, HookSet& hooks);
 static bool hook_call_succeeded(int status, const char* operation, UPtr rva) noexcept;
+
+namespace {
+using NativeDialogShow = void(__thiscall*)(void*, int, int, const char*, const char*, const char*, const char*, BOOL);
+using NativeDialogAction = void(__thiscall*)(void*);
+using NativeDialogClose = void(__thiscall*)(void*, char);
+using NativeDialogWidth = int(__thiscall*)(void*, const char*);
+using NativeFontDraw = int(WINAPI*)(void*, void*, const char*, int, RECT*, DWORD, DWORD);
+using NativeEditText = const char*(__thiscall*)(void*);
+using NativeListItem = void*(__thiscall*)(void*, int);
+NativeDialogShow original_dialog_show = nullptr;
+NativeDialogAction original_dialog_hide = nullptr, original_dialog_draw = nullptr, original_dialog_recalc = nullptr;
+NativeDialogClose original_dialog_close = nullptr;
+NativeDialogWidth original_dialog_width = nullptr;
+NativeFontDraw original_font_draw = nullptr;
+NativeEditText original_edit_text = nullptr;
+NativeListItem original_list_item = nullptr;
+using NativeDialogEditRender = void(__thiscall*)(void*, IDirect3DDevice9*, float);
+NativeDialogEditRender original_dialog_edit_render = nullptr;
+struct DialogDispatch {
+    void* owner = nullptr;
+    bool showing = false;
+    bool drawing = false;
+    const DialogResponse* response = nullptr;
+    std::array<char, 0x29e> item{};
+};
+thread_local DialogDispatch* dialog_dispatch = nullptr;
+class DialogScope {
+    public:
+    explicit DialogScope(DialogDispatch& dispatch) noexcept : previous_(dialog_dispatch) {
+        dialog_dispatch = &dispatch;
+    }
+    ~DialogScope() {
+        dialog_dispatch = previous_;
+    }
+
+    private:
+    DialogDispatch* previous_;
+};
+bool dialog_is_scoped() noexcept {
+    return active_session && active_session->hooks_are_active.load(std::memory_order_acquire) && active_session->features.dialog && active_session->dialog &&
+        dialog_dispatch && active_session->dialog->owns(dialog_dispatch->owner);
+}
+} // namespace
 
 // Client observation and identity
 namespace {
@@ -796,10 +842,8 @@ static constexpr WPARAM input_probe_marker = 0x53415649;
 static HMODULE pinned_audio_module = nullptr;
 
 static LRESULT CALLBACK native_input_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept {
-    if (active_input_probe && active_input_probe->window == window && message == WM_NULL && wparam == input_probe_marker && lparam == 0) 
-    {
-        if (active_input_probe->visits++ != 0) 
-        {
+    if (active_input_probe && active_input_probe->window == window && message == WM_NULL && wparam == input_probe_marker && lparam == 0) {
+        if (active_input_probe->visits++ != 0) {
             return 0;
         }
     }
@@ -814,7 +858,7 @@ static bool probe_input_chain(HWND window, WNDPROC predecessor) noexcept {
     });
 
     active_input_probe = &probe;
-    
+
     try {
         CallWindowProcW(predecessor, window, WM_NULL, input_probe_marker, 0);
         return probe.visits == 1;
@@ -836,7 +880,7 @@ static bool audio_sites_match(HMODULE module) noexcept {
         matches_live_bytes(module, 0x6b6b3, ByteArray<6>{0xe8, 0xa2, 0xfa, 0x64, 0, 0xc3}) && matches_live_bytes(module, 0x6b6d2, ByteArray<3>{0xc2, 0x10, 0});
 }
 
-static bool audio_chain_unchanged(const InputBinding& binding) noexcept {
+static bool audio_chain_unchanged(const WindowBinding& binding) noexcept {
     WNDPROC current = nullptr;
     return binding.chain_module == pinned_audio_module && binding.downstream && read_native_field(binding.chain_module, audio_previous_proc_rva, current) &&
         current == binding.downstream;
@@ -871,7 +915,7 @@ static bool verify_audio_chain(HWND window, WNDPROC predecessor, HMODULE& module
 }
 
 static BOOL WINAPI input_peek_message(LPMSG message, HWND window, UINT first, UINT last, UINT flags) noexcept {
-    const auto& input = active_session->input_binding;
+    const auto& input = active_session->window_binding;
     const auto game = reinterpret_cast<UPtr>(GetModuleHandleW(nullptr));
     if (input.thread_id.load(std::memory_order_acquire) == GetCurrentThreadId() && input.window && input.previous &&
         reinterpret_cast<UPtr>(_ReturnAddress()) == game + 0x348a5d) {
@@ -881,7 +925,7 @@ static BOOL WINAPI input_peek_message(LPMSG message, HWND window, UINT first, UI
 }
 
 static LRESULT WINAPI input_dispatch_message(const MSG* message) noexcept {
-    const auto& input = active_session->input_binding;
+    const auto& input = active_session->window_binding;
     const auto game = reinterpret_cast<UPtr>(GetModuleHandleW(nullptr));
     if (input.thread_id.load(std::memory_order_acquire) == GetCurrentThreadId() && input.window && input.previous &&
         reinterpret_cast<UPtr>(_ReturnAddress()) == game + 0x348a82) {
@@ -893,23 +937,33 @@ static LRESULT WINAPI input_dispatch_message(const MSG* message) noexcept {
 
 static LRESULT CALLBACK input_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept {
     auto& session = *active_session;
-    auto& binding = session.input_binding;
+    auto& binding = session.window_binding;
     const bool changed_chain = binding.chain_module && !audio_chain_unchanged(binding);
     const auto previous = changed_chain ? binding.downstream : binding.previous;
-    if (changed_chain && session.input && message != WM_NCDESTROY) 
-    {
+    if (changed_chain && session.dialog && message != WM_NCDESTROY) {
+        session.dialog->chain_error();
+    }
+    if (changed_chain && session.input && message != WM_NCDESTROY) {
         session.input->chain_error();
     }
 
     LRESULT result = 0;
     // Destruction must reach the predecessor and release the binding even if a
     // feature would otherwise consume this message. Snapshot before reentrancy.
-    if (message != WM_NCDESTROY && session.input && session.input->message(window, message, wparam, lparam, result)) 
-    {
+    if (message != WM_NCDESTROY && session.dialog && session.dialog->message(window, message, wparam, lparam, result)) {
+        return result;
+    }
+    if (message != WM_NCDESTROY && session.input && session.input->message(window, message, wparam, lparam, result)) {
         return result;
     }
     result = previous ? CallWindowProcW(previous, window, message, wparam, lparam) : DefWindowProcW(window, message, wparam, lparam);
+    if (message == WM_LBUTTONDOWN && session.dialog) {
+        session.dialog->message(window, message, wparam, lparam, result);
+    }
     if (message == WM_NCDESTROY) {
+        if (session.dialog) {
+            session.dialog->destroyed();
+        }
         if (session.input) {
             session.input->destroyed();
         }
@@ -919,13 +973,13 @@ static LRESULT CALLBACK input_window_proc(HWND window, UINT message, WPARAM wpar
         binding.restore_unicode = false;
         binding.chain_module = nullptr;
         binding.downstream = nullptr;
-        binding.edit = nullptr;
-        binding.owner = nullptr;
+        session.input_binding.edit = nullptr;
+        session.input_binding.owner = nullptr;
         binding.thread_id.store(0, std::memory_order_release);
     }
     return result;
 }
-bool owns_input_window(const InputBinding& binding) noexcept {
+bool owns_input_window(const WindowBinding& binding) noexcept {
     return binding.window && reinterpret_cast<WNDPROC>(GetWindowLongPtrW(binding.window, GWLP_WNDPROC)) == &input_window_proc &&
         (!binding.chain_module || audio_chain_unchanged(binding));
 }
@@ -941,39 +995,42 @@ bool InputAttachResult::ready() const noexcept {
 }
 
 const char* InputAttachResult::reason() const noexcept {
-    switch (state) 
-    {
-        case InputAttachState::attached:
-            return "Unicode window procedure attached.";
-        case InputAttachState::already_attached:
-            return "Unicode window procedure reused.";
-        case InputAttachState::wrong_thread:
-            return "Input window belongs to another thread or process, draft retained.";
-        case InputAttachState::unexpected_procedure:
-            return "Input window procedure is not verified DL-R1 in either A/W representation, draft retained.";
-        case InputAttachState::unverified_chain:
-            return "Input predecessor chain could not be verified against DL-R1, draft retained.";
-        case InputAttachState::chain_changed:
-            return "Input window procedure chain changed, draft retained.";
-        case InputAttachState::win32_failure:
-            return "Input window procedure could not be installed, draft retained.";
-        default:
-            return "Input device or window is unavailable, draft retained.";
+    switch (state) {
+    case InputAttachState::attached:
+        return "Unicode window procedure attached.";
+    case InputAttachState::already_attached:
+        return "Unicode window procedure reused.";
+    case InputAttachState::wrong_thread:
+        return "Input window belongs to another thread or process, draft retained.";
+    case InputAttachState::unexpected_procedure:
+        return "Input window procedure is not verified DL-R1 in either A/W representation, draft retained.";
+    case InputAttachState::unverified_chain:
+        return "Input predecessor chain could not be verified against DL-R1, draft retained.";
+    case InputAttachState::chain_changed:
+        return "Input window procedure chain changed, draft retained.";
+    case InputAttachState::win32_failure:
+        return "Input window procedure could not be installed, draft retained.";
+    default:
+        return "Input device or window is unavailable, draft retained.";
     }
 }
 
 InputAttachResult attach_input_window(Session& session, InputBinding& input) noexcept {
     IDirect3DDevice9* device = nullptr;
-    D3DDEVICE_CREATION_PARAMETERS parameters{};
-
-    if (!read_native_field(input.owner, offsetof(SAMP::CInput, m_pDevice), device) || !device) 
-    {
+    if (!read_native_field(input.owner, offsetof(SAMP::CInput, m_pDevice), device) || !device) {
         return {};
     }
+    return attach_window(session, device);
+}
 
+InputAttachResult attach_window(Session& session, IDirect3DDevice9* device) noexcept {
+    if (!device) {
+        return {};
+    }
+    auto& input = session.window_binding;
+    D3DDEVICE_CREATION_PARAMETERS parameters{};
     const auto result = device->GetCreationParameters(&parameters);
-    if (FAILED(result)) 
-    {
+    if (FAILED(result)) {
         return {InputAttachState::unavailable, static_cast<DWORD>(result)};
     }
 
@@ -981,8 +1038,7 @@ InputAttachResult attach_input_window(Session& session, InputBinding& input) noe
     const auto native = reinterpret_cast<WNDPROC>(session.module_base + native_window_proc_rva);
     auto attachment = attach_input_window(input, window, native);
 
-    if (attachment.state != InputAttachState::unexpected_procedure) 
-    {
+    if (attachment.state != InputAttachState::unexpected_procedure) {
         return attachment;
     }
 
@@ -990,15 +1046,13 @@ InputAttachResult attach_input_window(Session& session, InputBinding& input) noe
     HMODULE module = nullptr;
     WNDPROC downstream = nullptr;
 
-    if (!verify_audio_chain(window, predecessor, module, downstream)) 
-    {
+    if (!verify_audio_chain(window, predecessor, module, downstream)) {
         return {InputAttachState::unverified_chain};
     }
 
     attachment = attach_input_window(input, window, predecessor);
 
-    if (attachment.ready()) 
-    {
+    if (attachment.ready()) {
         input.chain_module = module;
         input.downstream = downstream;
         Logger::write(Logger::Level::info, "Input", "Verified audio.dll predecessor, live forwarding reaches the identified DL-R1 window procedure.");
@@ -1006,7 +1060,7 @@ InputAttachResult attach_input_window(Session& session, InputBinding& input) noe
     return attachment;
 }
 
-InputAttachResult attach_input_window(InputBinding& input, HWND window, WNDPROC expected) noexcept {
+InputAttachResult attach_input_window(WindowBinding& input, HWND window, WNDPROC expected) noexcept {
     DWORD process = 0;
     SetLastError(ERROR_SUCCESS);
     const auto thread = GetWindowThreadProcessId(window, &process);
@@ -1046,16 +1100,14 @@ InputAttachResult attach_input_window(InputBinding& input, HWND window, WNDPROC 
         static_cast<unsigned long>(wide_error),
         reinterpret_cast<void*>(expected));
     Logger::write(Logger::Level::info, "Input", message);
-    if (!ansi || !wide) 
-    {
+    if (!ansi || !wide) {
         return {InputAttachState::win32_failure, !ansi ? ansi_error : wide_error};
     }
 
     // A/W getters can return opaque call-procedure handles. Only a direct match
     // proves the expected native predecessor, never dereference or invoke a
     // cookie directly. CallWindowProcW handles the exact saved predecessor
-    if (!expected || expected == &input_window_proc || (ansi != reinterpret_cast<LONG_PTR>(expected) && wide != reinterpret_cast<LONG_PTR>(expected))) 
-    {
+    if (!expected || expected == &input_window_proc || (ansi != reinterpret_cast<LONG_PTR>(expected) && wide != reinterpret_cast<LONG_PTR>(expected))) {
         return {InputAttachState::unexpected_procedure};
     }
     SetLastError(ERROR_SUCCESS);
@@ -1068,10 +1120,11 @@ InputAttachResult attach_input_window(InputBinding& input, HWND window, WNDPROC 
     input.previous = reinterpret_cast<WNDPROC>(previous);
     input.restore = reinterpret_cast<WNDPROC>(unicode ? wide : ansi);
     input.restore_unicode = unicode;
+    input.thread_id.store(thread, std::memory_order_release);
     return {InputAttachState::attached};
 }
 
-bool rollback_input_window(InputBinding& input) noexcept {
+bool rollback_input_window(WindowBinding& input) noexcept {
     if (!input.window) {
         return true;
     }
@@ -1083,8 +1136,7 @@ bool rollback_input_window(InputBinding& input) noexcept {
     const auto restored = input.restore_unicode ? SetWindowLongPtrW(input.window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(input.restore)) :
                                                   SetWindowLongPtrA(input.window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(input.restore));
     const auto error = GetLastError();
-    if (!restored) 
-    {
+    if (!restored) {
         Logger::write_code(Logger::Level::error, "Input", "Window rollback failed, binding retained.", error);
         return false;
     }
@@ -1231,7 +1283,7 @@ static void __fastcall input_recall_down_hook(SAMP::CInput* owner, void*) noexce
 }
 static BOOL __cdecl input_refresh_hook() noexcept {
     auto& session = *active_session;
-    auto& input = session.input_binding;
+    auto& input = session.window_binding;
     const auto thread = input.thread_id.load(std::memory_order_acquire);
     if (thread && thread != GetCurrentThreadId()) {
         static Logger::OnceNotice wrong_thread;
@@ -1252,7 +1304,10 @@ static BOOL __cdecl input_refresh_hook() noexcept {
 static bool __fastcall edit_message_hook(void* edit, void*, UINT message, WPARAM wparam, LPARAM lparam) noexcept {
     auto& session = *active_session;
     LRESULT result = 0;
-    if (edit == session.input_binding.edit && session.input && session.input->message(session.input_binding.window, message, wparam, lparam, result)) {
+    if (session.dialog && session.dialog->owns_edit(edit) && session.dialog->message(session.window_binding.window, message, wparam, lparam, result)) {
+        return true;
+    }
+    if (edit == session.input_binding.edit && session.input && session.input->message(session.window_binding.window, message, wparam, lparam, result)) {
         return true;
     }
     return original_edit_message(edit, message, wparam, lparam);
@@ -1287,20 +1342,14 @@ bool input_sprite_matches(void* sprite, IDirect3DDevice9* device) {
     Microsoft::WRL::ComPtr<IDirect3DDevice9> actual;
     return SUCCEEDED(vtable_method<SpriteGetDevice>(sprite, 3)(sprite, actual.GetAddressOf())) && actual.Get() == device;
 }
-void register_input_hooks(Session& candidate, HookSet& hooks) {
-    if (!candidate.features.input) {
+static void register_window_hooks(Session& candidate, HookSet& hooks) {
+    if (!candidate.features.input && !candidate.features.dialog) {
         return;
     }
-    const auto input_start = hooks.count;
-    const std::array input_hooks = {
+    const Size start = hooks.count;
+    const std::array bindings = {
         HookBinding{native_window_proc_rva, reinterpret_cast<void*>(&native_input_window_proc), reinterpret_cast<void**>(&original_native_window_proc)},
-        HookBinding{input_open_rva, reinterpret_cast<void*>(&input_open_hook), reinterpret_cast<void**>(&original_input_open)},
-        HookBinding{input_close_rva, reinterpret_cast<void*>(&input_close_hook), reinterpret_cast<void**>(&original_input_close)},
-        HookBinding{input_process_rva, reinterpret_cast<void*>(&input_process_hook), reinterpret_cast<void**>(&original_input_process)},
-        HookBinding{input_recall_up_rva, reinterpret_cast<void*>(&input_recall_up_hook), reinterpret_cast<void**>(&original_recall_up)},
-        HookBinding{input_recall_down_rva, reinterpret_cast<void*>(&input_recall_down_hook), reinterpret_cast<void**>(&original_recall_down)},
         HookBinding{input_refresh_rva, reinterpret_cast<void*>(&input_refresh_hook), reinterpret_cast<void**>(&original_input_refresh)},
-        HookBinding{edit_message_rva, reinterpret_cast<void*>(&edit_message_hook), reinterpret_cast<void**>(&original_edit_message)},
         HookBinding{edit_render_rva, reinterpret_cast<void*>(&edit_render_hook), reinterpret_cast<void**>(&original_edit_render)},
         HookBinding{0, reinterpret_cast<void*>(&input_peek_message), reinterpret_cast<void**>(&original_peek_message), reinterpret_cast<void*>(&PeekMessageA)},
         HookBinding{
@@ -1309,13 +1358,537 @@ void register_input_hooks(Session& candidate, HookSet& hooks) {
             reinterpret_cast<void**>(&original_dispatch_message),
             reinterpret_cast<void*>(&DispatchMessageA)},
     };
-    for (const auto& hook : input_hooks) {
-        if (!hooks.create(candidate, hook)) {
-            hooks.rollback(candidate, input_start);
-            candidate.features.input = false;
-            break;
+    for (const auto& binding : bindings) {
+        if (!hooks.create(candidate, binding)) {
+            hooks.rollback(candidate, start);
+            candidate.features.input = candidate.features.dialog = false;
+            return;
         }
     }
+}
+void register_input_hooks(Session& candidate, HookSet& hooks) {
+    if (!candidate.features.input) {
+        return;
+    }
+    const Size start = hooks.count;
+    const std::array bindings = {
+        HookBinding{input_open_rva, reinterpret_cast<void*>(&input_open_hook), reinterpret_cast<void**>(&original_input_open)},
+        HookBinding{input_close_rva, reinterpret_cast<void*>(&input_close_hook), reinterpret_cast<void**>(&original_input_close)},
+        HookBinding{input_process_rva, reinterpret_cast<void*>(&input_process_hook), reinterpret_cast<void**>(&original_input_process)},
+        HookBinding{input_recall_up_rva, reinterpret_cast<void*>(&input_recall_up_hook), reinterpret_cast<void**>(&original_recall_up)},
+        HookBinding{input_recall_down_rva, reinterpret_cast<void*>(&input_recall_down_hook), reinterpret_cast<void**>(&original_recall_down)},
+        HookBinding{edit_message_rva, reinterpret_cast<void*>(&edit_message_hook), reinterpret_cast<void**>(&original_edit_message)},
+    };
+    for (const auto& binding : bindings) {
+        if (!hooks.create(candidate, binding)) {
+            hooks.rollback(candidate, start);
+            candidate.features.input = false;
+            return;
+        }
+    }
+}
+
+// Dialog native boundary
+bool copy_dialog_text(const char* source, Size limit, std::string& text) {
+    if (!source || limit > 4095) {
+        return false;
+    }
+    std::array<char, 4096> bytes{};
+    Size copied = 0;
+    while (copied <= limit) {
+        const auto address = reinterpret_cast<UPtr>(source) + copied;
+        const Size count = std::min(limit + 1 - copied, 4096u - (address & 4095u));
+        SIZE_T read = 0;
+        if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), bytes.data() + copied, count, &read) || read != count) {
+            return false;
+        }
+        if (const auto* terminator = static_cast<const char*>(std::memchr(bytes.data() + copied, 0, count))) {
+            text.assign(bytes.data(), static_cast<Size>(terminator - bytes.data()));
+            return true;
+        }
+        copied += count;
+    }
+    return false;
+}
+bool dialog_edit_focused(void* edit) noexcept {
+    bool focused = false;
+    return read_native_field(edit, 6, focused) && focused;
+}
+bool read_dialog_view(const Session& session, void* owner, DialogView& view) noexcept {
+    void* current = nullptr;
+    if (!owner || !read_native_field(reinterpret_cast<void*>(session.module_base), 0x2ac9e0, current) || current != owner) {
+        return false;
+    }
+    view = {};
+    view.owner = owner;
+    int x = 0, y = 0, width = 0, height = 0;
+    BOOL active = FALSE;
+    if (!read_native_field(owner, 0, view.device) || !read_native_field(owner, 4, x) || !read_native_field(owner, 8, y) ||
+        !read_native_field(owner, 0xc, width) || !read_native_field(owner, 0x10, height) || !read_native_field(owner, 0x18, view.button_height) ||
+        !read_native_field(owner, 0x1c, view.gui) || !read_native_field(owner, 0x20, view.list) || !read_native_field(owner, 0x24, view.edit) ||
+        !read_native_field(owner, 0x28, active) || !read_native_field(owner, 0x2c, view.style) || !read_native_field(owner, 0x30, view.id) || !view.gui ||
+        !read_native_field(view.gui, 0x126, view.caption_height)) {
+        return false;
+    }
+    view.active = active != FALSE;
+    void* fonts = nullptr;
+    if (read_native_field(reinterpret_cast<void*>(session.module_base), 0x2aca2c, fonts)) {
+        read_native_field(fonts, 4, view.body_font);
+    }
+    void* chat_input = nullptr;
+    view.obscured = !read_native_field(reinterpret_cast<void*>(session.module_base), 0x2aca14, chat_input) || input_enabled(chat_input);
+    void* scoreboard = nullptr;
+    BOOL scoreboard_enabled = FALSE;
+    if (!read_native_field(reinterpret_cast<void*>(session.module_base), 0x2ac9dc, scoreboard) ||
+        (scoreboard && !read_native_field(scoreboard, 0, scoreboard_enabled))) {
+        view.obscured = true;
+    } else {
+        view.obscured |= scoreboard_enabled != FALSE;
+    }
+    view.rect = {x, y, x + width, y + height};
+    if (view.edit && !read_native_field(view.edit, 0x14, view.edit_height)) {
+        return false;
+    }
+    if (view.list && (view.style == 2 || view.style >= 4)) {
+        if (!read_native_field(view.list, 0x10f, view.list_text_rect) || !read_native_field(owner, 0x28d, view.column_widths)) {
+            return false;
+        }
+        OffsetRect(&view.list_text_rect, x, y + view.caption_height);
+        view.selected_row = reinterpret_cast<int(__thiscall*)(void*, int)>(session.module_base + 0x888f0)(view.list, -1);
+    }
+    return true;
+}
+bool read_dialog_style(const Session& session, void* font, const std::wstring& locale, Unicode::TextStyle& style) noexcept {
+    try {
+        FontDesc description{};
+        TEXTMETRICW metrics{};
+        if (!read_font_metrics(session, font, description, metrics) || metrics.tmHeight <= 0 || metrics.tmHeight > 128) {
+            return false;
+        }
+        style.font_family = description.face;
+        style.font_size = static_cast<float>(std::abs(description.height));
+        style.font_weight = description.weight;
+        style.italic = description.italic != FALSE;
+        style.locale = locale;
+        style.line_height = static_cast<float>(metrics.tmHeight);
+        style.baseline = static_cast<float>(metrics.tmAscent);
+        style.tab_stop_px = static_cast<float>(metrics.tmAveCharWidth * 8);
+        style.shadow_offset = 0;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+bool read_dialog_font(const Session& session, void* gui, unsigned index, void*& font) noexcept {
+    if (!gui || index > 16) {
+        return false;
+    }
+    const auto node = reinterpret_cast<void*(__thiscall*)(void*, unsigned)>(session.module_base + 0x86b40)(gui, index);
+    return read_native_field(node, MAX_PATH, font) && font;
+}
+bool apply_dialog_layout(const Session& session, const DialogView& view, const DialogLayout& layout) noexcept {
+    if (!write_native_field(view.owner, 0xc, layout.width) || !write_native_field(view.owner, 0x10, layout.height) ||
+        !write_native_field(view.owner, 0x14, layout.button_width) || !write_native_field(view.owner, 0x3c, layout.body_height) ||
+        !write_native_field(view.owner, 0x28d, layout.column_widths)) {
+        return false;
+    }
+    void* controls = nullptr;
+    int count = 0;
+    if (!read_native_field(view.gui, 0x15e, controls) || !read_native_field(view.gui, 0x162, count) || count < 0 || count > 128) {
+        return false;
+    }
+    for (int i = 0; i < count; ++i) {
+        void* control = nullptr;
+        int id = 0;
+        if (!read_native_field(controls, i * sizeof(void*), control) || !read_native_field(control, 0x2c, id)) {
+            return false;
+        }
+        if ((id == 20 || id == 21) && !write_native_field(control, 0x10, layout.button_width)) {
+            return false;
+        }
+    }
+    if (view.style == 2 || view.style >= 4) {
+        const int header = layout.header_height;
+        const int width = layout.width - 10;
+        const int height = std::max(1, layout.height - view.caption_height - view.button_height - header - 15);
+        const int x = 5, y = header + 5;
+        std::array<int, 3> columns{layout.column_widths[0], layout.column_widths[1], layout.column_widths[2]};
+        if (!write_native_field(view.list, 8, x) || !write_native_field(view.list, 0xc, y) || !write_native_field(view.list, 0x10, width) ||
+            !write_native_field(view.list, 0x14, height) || !write_native_field(view.list, 0x51, columns)) {
+            return false;
+        }
+        reinterpret_cast<void(__thiscall*)(void*)>(session.module_base + 0x88700)(view.list);
+    }
+    return true;
+}
+bool synchronize_dialog_rows(
+    const Session&, const DialogView& view, const std::vector<std::vector<std::string>>& rows, const std::vector<std::string>& headers) noexcept {
+    for (Size row = 0; row < rows.size(); ++row) {
+        void* item = original_list_item(view.list, static_cast<int>(row));
+        if (!item) {
+            return false;
+        }
+        for (Size column = 0; column < rows[row].size(); ++column) {
+            const auto& bytes = rows[row][column];
+            const Size capacity = column ? 129 : 257;
+            const UPtr offset = column ? 0x101 + (column - 1) * 129 : 0;
+            if (bytes.size() >= capacity) {
+                return false;
+            }
+            std::array<char, 257> storage{};
+            std::memcpy(storage.data(), bytes.data(), bytes.size());
+            SIZE_T written = 0;
+            if (!WriteProcessMemory(GetCurrentProcess(), static_cast<U8*>(item) + offset, storage.data(), capacity, &written) || written != capacity) {
+                return false;
+            }
+        }
+    }
+    for (Size i = 0; i < headers.size(); ++i) {
+        std::array<char, 129> title{};
+        std::memcpy(title.data(), headers[i].data(), headers[i].size());
+        if (!write_native_field(view.owner, 0x89 + i * 129, title)) {
+            return false;
+        }
+    }
+    return true;
+}
+static void __fastcall dialog_show_hook(
+    void* owner, void*, int id, int style, const char* caption, const char* body, const char* button1, const char* button2, BOOL server_side) noexcept {
+    auto& session = *active_session;
+    try {
+        DialogRequest request{owner, id, style, server_side != FALSE};
+        DialogView view;
+        if (session.hooks_are_active.load(std::memory_order_acquire) && session.dialog && read_dialog_view(session, owner, view) &&
+            copy_dialog_text(caption, 64, request.caption) && copy_dialog_text(body, 4095, request.body) && copy_dialog_text(button1, 255, request.button1) &&
+            copy_dialog_text(button2, 255, request.button2)) {
+            UnicodeDialog::Model model;
+            if (UnicodeDialog::Model::capture(request, model) && session.dialog->capture(std::move(request))) {
+                // Native parsing uses bounded placeholders. Owned cells are copied back
+                // afterwards, avoiding legacy 129/256-byte stack copies and byte splits.
+                std::string placeholder;
+                const auto add_row = [&](const std::vector<std::string>& row) {
+                    if (!placeholder.empty()) {
+                        placeholder.push_back('\n');
+                    }
+                    for (Size column = 0; column < row.size(); ++column) {
+                        if (column) {
+                            placeholder.push_back('\t');
+                        }
+                        placeholder.push_back('x');
+                    }
+                };
+                if (!model.headers.empty()) {
+                    add_row(model.headers);
+                }
+                for (const auto& row : model.rows) {
+                    add_row(row);
+                }
+                DialogDispatch dispatch{owner, true};
+                DialogScope scope(dispatch);
+                original_dialog_show(owner, id, style, caption, style == 2 || style >= 4 ? placeholder.c_str() : body, button1, button2, server_side);
+                session.dialog->shown(owner);
+                return;
+            }
+        }
+    } catch (...) {
+        Logger::write(Logger::Level::warning, "Dialog", "UTF-8 dialog capture unavailable, native dialog retained.");
+    }
+    if (session.dialog) {
+        if (session.dialog->owns(owner)) {
+            session.dialog->hidden(owner);
+        }
+    }
+    original_dialog_show(owner, id, style, caption, body, button1, button2, server_side);
+}
+static void __fastcall dialog_hide_hook(void* owner, void*) noexcept {
+    if (active_session->dialog) {
+        active_session->dialog->hidden(owner);
+    }
+    original_dialog_hide(owner);
+}
+static void __fastcall dialog_draw_hook(void* owner, void*) noexcept {
+    DialogDispatch dispatch{owner, false, true};
+    DialogScope scope(dispatch);
+    original_dialog_draw(owner);
+}
+static void __fastcall dialog_recalc_hook(void* owner, void*) noexcept {
+    auto& session = *active_session;
+    if (session.hooks_are_active.load(std::memory_order_acquire) && session.dialog && session.dialog->owns(owner)) {
+        DialogLayout layout;
+        DialogView view;
+        if (session.dialog->layout(layout) && read_dialog_view(session, owner, view)) {
+            apply_dialog_layout(session, view, layout);
+        }
+    }
+    original_dialog_recalc(owner);
+}
+static int WINAPI dialog_font_hook(void* font, void* sprite, const char* bytes, int count, RECT* rect, DWORD flags, DWORD color) noexcept {
+    if (dialog_is_scoped() && rect && !dialog_dispatch->response) {
+        DialogTextDraw draw{font, sprite, bytes, count, *rect, flags, color};
+        draw.body = dialog_dispatch->showing && (flags & DT_EXPANDTABS) && !(flags & DT_SINGLELINE);
+        int height = 0, width = 0;
+        if (active_session->dialog->text(draw, height, &width)) {
+            if (flags & DT_CALCRECT) {
+                rect->right = rect->left + width;
+                rect->bottom = rect->top + height;
+            }
+            return height;
+        }
+    }
+    return original_font_draw(font, sprite, bytes, count, rect, flags, color);
+}
+static int __fastcall dialog_width_hook(void* owner, void*, const char* bytes) noexcept {
+    auto& session = *active_session;
+    if (session.dialog && session.dialog->owns(owner)) {
+        DialogView view;
+        void* font = nullptr;
+        int height = 0, width = 0;
+        if (read_dialog_view(session, owner, view) && read_dialog_font(session, view.gui, 1, font) &&
+            session.dialog->text({font, nullptr, bytes, -1, {}, DT_CALCRECT | DT_SINGLELINE, 0xffffffff}, height, &width)) {
+            return width;
+        }
+        return 0; // Never send owned cells through the native 129-byte stack copy.
+    }
+    return original_dialog_width(owner, bytes);
+}
+static const char* __fastcall dialog_edit_text_hook(void* edit, void*) noexcept {
+    if (dialog_is_scoped() && dialog_dispatch->response) {
+        DialogView view;
+        if (read_dialog_view(*active_session, dialog_dispatch->owner, view) && view.edit == edit) {
+            return dialog_dispatch->response->bytes.c_str();
+        }
+    }
+    return original_edit_text(edit);
+}
+static void* __fastcall dialog_list_item_hook(void* list, void*, int index) noexcept {
+    if (dialog_is_scoped() && dialog_dispatch->response && dialog_dispatch->response->selected_row == index) {
+        DialogView view;
+        if (read_dialog_view(*active_session, dialog_dispatch->owner, view) && view.list == list) {
+            std::memcpy(dialog_dispatch->item.data(), dialog_dispatch->response->bytes.c_str(), dialog_dispatch->response->bytes.size() + 1);
+            return dialog_dispatch->item.data();
+        }
+    }
+    return original_list_item(list, index);
+}
+static void __fastcall dialog_close_hook(void* owner, void*, char button) noexcept {
+    auto& session = *active_session;
+    if (!session.dialog || !session.dialog->owns(owner)) {
+        original_dialog_close(owner, button);
+        return;
+    }
+    DialogResponse response;
+    if (!session.dialog->response(button, response)) {
+        return;
+    }
+    DialogDispatch dispatch{owner, false, false, &response};
+    DialogScope scope(dispatch);
+    original_dialog_close(owner, button);
+}
+void close_dialog(void* owner, char button) {
+    dialog_close_hook(owner, nullptr, button);
+}
+static void __fastcall dialog_edit_render_hook(void* edit, void*, IDirect3DDevice9* device, float elapsed) noexcept {
+    if (active_session->dialog && active_session->dialog->render(edit, device, elapsed)) {
+        return;
+    }
+    original_dialog_edit_render(edit, device, elapsed);
+}
+static bool dialog_sites_match(HMODULE module) noexcept {
+    constexpr std::array sites = {
+        NativeSite{0x6fa50, {0x83, 0xec, 0x10, 0x53, 0x56, 0x57, 0x8b, 0x7c}},
+        NativeSite{0x6f2a0, {0x56, 0x6a, 0x00, 0x8b, 0xf1, 0x8b, 0x0d, 0x3c}},
+        NativeSite{0x700d0, {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8, 0x6a, 0xff}},
+        NativeSite{0x6f2d0, {0x83, 0xec, 0x14, 0x53, 0x55, 0x56, 0x57, 0x8b}},
+        NativeSite{0x6ef40, {0x83, 0xec, 0x10, 0x53, 0x55, 0x56, 0x8b, 0xf1}},
+        NativeSite{0x6f120, {0x81, 0xec, 0x98, 0x00, 0x00, 0x00, 0x8b, 0x49}},
+        NativeSite{0x73680, {0x8b, 0x44, 0x24, 0x08, 0x85, 0xc0, 0x0f, 0x84}},
+        NativeSite{0x850d0, {0x8b, 0x49, 0x4d, 0x51, 0xe8, 0x87, 0xff, 0xff}},
+        NativeSite{0x8a440, {0x8b, 0x44, 0x24, 0x04, 0x85, 0xc0, 0x7c, 0x14}},
+        NativeSite{0x90230, {0x83, 0xec, 0x10, 0x56, 0x8b, 0xf1, 0x8a, 0x46}},
+        NativeSite{0x86b40, {0x8b, 0x81, 0x3a, 0x01, 0x00, 0x00, 0x85, 0xc0}},
+        NativeSite{0x88700, {0x53, 0x55, 0x56, 0x57, 0x8b, 0xf1, 0xe8, 0x95}},
+        NativeSite{0x85130, {0x53, 0x55, 0x56, 0x57, 0x8b, 0xf1, 0xe8, 0x65}},
+        NativeSite{0x888f0, {0x8b, 0x44, 0x24, 0x04, 0x83, 0xf8, 0xff, 0x7d}},
+        NativeSite{edit_render_rva, {0x83, 0xec, 0x2c, 0x56, 0x8b, 0xf1, 0x8a, 0x46}},
+        NativeSite{edit_set_wide_rva, {0x53, 0x8b, 0x5c, 0x24, 0x08, 0x56, 0x57, 0x53}},
+    };
+    for (const auto& site : sites) {
+        if (!matches_live_bytes(module, site.rva, site.bytes)) {
+            return false;
+        }
+    }
+    return matches_live_bytes(module, little_draw_rva, little_draw_bytes);
+}
+static void register_dialog_hooks(Session& session, HookSet& hooks) {
+    if (!session.features.dialog) {
+        return;
+    }
+    const Size start = hooks.count;
+    const std::array bindings = {
+        HookBinding{0x6fa50, reinterpret_cast<void*>(&dialog_show_hook), reinterpret_cast<void**>(&original_dialog_show)},
+        HookBinding{0x6f2a0, reinterpret_cast<void*>(&dialog_hide_hook), reinterpret_cast<void**>(&original_dialog_hide)},
+        HookBinding{0x6f2d0, reinterpret_cast<void*>(&dialog_draw_hook), reinterpret_cast<void**>(&original_dialog_draw)},
+        HookBinding{0x6ef40, reinterpret_cast<void*>(&dialog_recalc_hook), reinterpret_cast<void**>(&original_dialog_recalc)},
+        HookBinding{0x700d0, reinterpret_cast<void*>(&dialog_close_hook), reinterpret_cast<void**>(&original_dialog_close)},
+        HookBinding{0x6f120, reinterpret_cast<void*>(&dialog_width_hook), reinterpret_cast<void**>(&original_dialog_width)},
+        HookBinding{0x73680, reinterpret_cast<void*>(&dialog_font_hook), reinterpret_cast<void**>(&original_font_draw)},
+        HookBinding{0x850d0, reinterpret_cast<void*>(&dialog_edit_text_hook), reinterpret_cast<void**>(&original_edit_text)},
+        HookBinding{0x8a440, reinterpret_cast<void*>(&dialog_list_item_hook), reinterpret_cast<void**>(&original_list_item)},
+        HookBinding{0x90230, reinterpret_cast<void*>(&dialog_edit_render_hook), reinterpret_cast<void**>(&original_dialog_edit_render)},
+    };
+    for (const auto& binding : bindings) {
+        if (!hooks.create(session, binding)) {
+            hooks.rollback(session, start);
+            session.features.dialog = false;
+            return;
+        }
+    }
+}
+
+namespace {
+LRESULT CALLBACK keyboard_proc(int code, WPARAM message, LPARAM data) noexcept {
+    if (code == HC_ACTION && active_session) {
+        if (active_session->dialog) {
+            active_session->dialog->observe_key(message, *reinterpret_cast<const KBDLLHOOKSTRUCT*>(data));
+        }
+        if (active_session->input) {
+            active_session->input->observe_key(message, *reinterpret_cast<const KBDLLHOOKSTRUCT*>(data));
+        }
+    }
+    return CallNextHookEx(nullptr, code, message, data);
+}
+} // namespace
+
+HHOOK start_keyboard_observer(Session& session, TextInputOwner owner) noexcept {
+    auto& binding = session.window_binding;
+    if (!binding.keyboard_hook) {
+        HMODULE module = nullptr;
+        if (!GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&keyboard_proc), &module)) {
+            return nullptr;
+        }
+        binding.keyboard_hook = SetWindowsHookExW(WH_KEYBOARD_LL, &keyboard_proc, module, 0);
+        if (!binding.keyboard_hook) {
+            return nullptr;
+        }
+    }
+    binding.keyboard_users |= 1u << static_cast<unsigned>(owner);
+    return binding.keyboard_hook;
+}
+
+void stop_keyboard_observer(Session& session, TextInputOwner owner) noexcept {
+    auto& binding = session.window_binding;
+    binding.keyboard_users &= ~(1u << static_cast<unsigned>(owner));
+    if (!binding.keyboard_users && binding.keyboard_hook) {
+        UnhookWindowsHookEx(binding.keyboard_hook);
+        binding.keyboard_hook = nullptr;
+    }
+}
+
+bool copy_clipboard_text(const wchar_t* value, SIZE_T capacity_bytes, Size unit_limit, std::wstring& text) {
+    if (!value || capacity_bytes < sizeof(wchar_t)) {
+        return false;
+    }
+
+    const auto* end = std::wmemchr(value, 0, std::min<Size>(capacity_bytes / sizeof(wchar_t), unit_limit + 1));
+    if (!end) {
+        return false;
+    }
+    text.assign(value, end);
+    return true;
+}
+
+bool read_clipboard_text(HWND window, Size unit_limit, std::wstring& text) {
+    bool opened = false;
+    DWORD error = ERROR_SUCCESS;
+    for (unsigned attempt = 0; attempt < 10; ++attempt) {
+        if (OpenClipboard(window)) {
+            opened = true;
+            break;
+        }
+        error = GetLastError();
+
+        if (attempt != 9) {
+            Sleep(1);
+        }
+    }
+
+    if (!opened) {
+        static Logger::OnceNotice clipboard_busy;
+        clipboard_busy.write_code(Logger::Level::warning, "Input", "OpenClipboard unavailable after bounded retries", error);
+        return false;
+    }
+
+    const Common::ScopeExit close_clipboard([]() noexcept {
+        CloseClipboard();
+    });
+
+    const HANDLE handle = GetClipboardData(CF_UNICODETEXT);
+    const SIZE_T size = handle ? GlobalSize(handle) : 0;
+
+    if (size < sizeof(wchar_t)) {
+        return false;
+    }
+    const auto* value = static_cast<const wchar_t*>(GlobalLock(handle));
+    if (!value) {
+        return false;
+    }
+
+    const Common::ScopeExit unlock_text([handle]() noexcept {
+        GlobalUnlock(handle);
+    });
+
+    return copy_clipboard_text(value, size, unit_limit, text);
+}
+
+bool write_clipboard_text(HWND window, std::wstring_view text) {
+    const auto length = text.size();
+    if (!length || !OpenClipboard(window)) {
+        return false;
+    }
+
+    const Common::ScopeExit close_clipboard([]() noexcept {
+        CloseClipboard();
+    });
+
+    const auto bytes = (length + 1) * sizeof(wchar_t);
+    const HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!memory) {
+        return false;
+    }
+
+    Common::ScopeExit free_memory([memory]() noexcept {
+        GlobalFree(memory);
+    });
+    {
+        auto* target = static_cast<wchar_t*>(GlobalLock(memory));
+        if (!target) {
+            return false;
+        }
+        const Common::ScopeExit unlock_text([memory]() noexcept {
+            GlobalUnlock(memory);
+        });
+        std::wmemcpy(target, text.data(), length);
+        target[length] = 0;
+    }
+    if (!EmptyClipboard() || !SetClipboardData(CF_UNICODETEXT, memory)) {
+        return false;
+    }
+
+    free_memory.release();
+    return true;
+}
+
+bool read_ime_string(HIMC context, DWORD kind, std::wstring& text) {
+    const LONG bytes = ImmGetCompositionStringW(context, kind, nullptr, 0);
+    if (bytes < 0 || bytes % sizeof(wchar_t) || bytes > static_cast<LONG>(Unicode::max_input_bytes)) {
+        return false;
+    }
+    text.resize(static_cast<Size>(bytes) / sizeof(wchar_t));
+    if (!bytes) {
+        return true;
+    }
+    return ImmGetCompositionStringW(context, kind, text.data(), static_cast<DWORD>(bytes)) == bytes;
 }
 
 // 3D Label integration
@@ -1358,6 +1931,17 @@ static void __fastcall label_draw_hook(
     SAMP::CFonts* fonts, void*, ID3DXSprite* sprite, const char* text, RECT rect, int flags, DWORD color, BOOL shadow) noexcept {
     auto& session = *active_session;
     const auto caller = reinterpret_cast<UPtr>(_ReturnAddress());
+    if (dialog_is_scoped() && dialog_dispatch->drawing) {
+        void* font = nullptr;
+        int height = 0;
+        DialogTextDraw draw{nullptr, sprite, text, -1, rect, static_cast<DWORD>(flags), color, shadow != FALSE, (flags & DT_EXPANDTABS) != 0};
+        if (read_native_field(fonts, 4, font)) {
+            draw.font = font;
+            if (session.dialog->text(draw, height)) {
+                return;
+            }
+        }
+    }
     if (session.hooks_are_active.load(std::memory_order_acquire) && session.features.labels && sprite && flags == 0x101 &&
         caller == session.module_base + label_font_return_rva && session.labels && session.labels->draw({fonts, sprite, text, rect, color, shadow})) {
         return;
@@ -1365,9 +1949,9 @@ static void __fastcall label_draw_hook(
     original_label_draw(fonts, sprite, text, rect, flags, color, shadow);
 }
 void register_label_hooks(Session& session, HookSet& hooks) {
-    if (session.features.labels &&
+    if ((session.features.labels || session.features.dialog) &&
         !hooks.create(session, {little_draw_rva, reinterpret_cast<void*>(&label_draw_hook), reinterpret_cast<void**>(&original_label_draw)})) {
-        session.features.labels = false;
+        session.features.labels = session.features.dialog = false;
     }
 }
 
@@ -1442,11 +2026,13 @@ bool register_native_hooks(Session& session, HookSet& hooks) {
     }
     register_label_hooks(session, hooks);
     register_chat_hooks(session, hooks);
+    register_window_hooks(session, hooks);
     register_input_hooks(session, hooks);
+    register_dialog_hooks(session, hooks);
     return true;
 }
 bool activate_native_hooks(Session& candidate, HMODULE client_module, const HookSet& hooks) {
-    bool activation_succeeded = candidate.features.labels || candidate.features.chat || candidate.features.input;
+    bool activation_succeeded = candidate.features.labels || candidate.features.chat || candidate.features.input || candidate.features.dialog;
     candidate.published = true;
     active_session = &candidate;
     HMODULE pinned = nullptr;
@@ -1492,8 +2078,11 @@ bool install(Session& session) noexcept {
             enabled ? "GTA layout, DL-R1 profile or required sites unavailable" : "disabled by configuration"};
     };
     session.report = {
-        initial_report(options.enabled && options.chat), initial_report(options.enabled && options.input), initial_report(options.enabled && options.labels)};
-    if (!options.enabled || (!options.labels && !options.chat && !options.input)) {
+        initial_report(options.enabled && options.chat),
+        initial_report(options.enabled && options.input),
+        initial_report(options.enabled && options.labels),
+        initial_report(options.enabled && options.dialog)};
+    if (!options.enabled || (!options.labels && !options.chat && !options.input && !options.dialog)) {
         Logger::write(Logger::Level::info, "Config", "Unicode surfaces disabled by configuration.");
         return false;
     }
@@ -1513,6 +2102,7 @@ bool install(Session& session) noexcept {
         auto* candidate = &session;
         candidate->features.labels = options.labels && label_sites_match(reference.module);
         candidate->features.chat = options.chat && chat_sites_match(reference.module);
+        candidate->features.dialog = options.dialog && dialog_sites_match(reference.module);
         candidate->features.input = options.input;
         for (const auto& site : input_sites) {
             if (candidate->features.input && !matches_live_bytes(reference.module, site.rva, site.bytes)) {
@@ -1537,11 +2127,25 @@ bool install(Session& session) noexcept {
             std::memcpy(window_bytes.data() + 1, &state_address, sizeof(state_address));
             candidate->features.input &= matches_live_bytes(reference.module, native_window_proc_rva, window_bytes);
         }
+        if (candidate->features.dialog) {
+            const auto game = GetModuleHandleW(nullptr);
+            void* peek = nullptr;
+            void* dispatch = nullptr;
+            ByteArray<8> window_bytes{0xa1, 0, 0, 0, 0, 0x83, 0xec, 0x10};
+            const auto state_address = reinterpret_cast<UPtr>(reference.module) + 0x2aca60;
+            std::memcpy(window_bytes.data() + 1, &state_address, sizeof(state_address));
+            candidate->features.dialog = matches_live_bytes(reference.module, native_window_proc_rva, window_bytes) &&
+                matches_live_bytes(reference.module, input_refresh_rva, ByteArray<8>{0x56, 0x8b, 0x35, 0x1c, 0x7c, 0xc9, 0x00, 0x85}) &&
+                matches_live_bytes(game, 0x348a57, ByteArray<6>{0xff, 0x15, 0xbc, 0x82, 0x85, 0x00}, "gta_sa.exe") &&
+                matches_live_bytes(game, 0x348a7c, ByteArray<6>{0xff, 0x15, 0xc0, 0x82, 0x85, 0x00}, "gta_sa.exe") && read_native_field(game, 0x4582bc, peek) &&
+                peek == reinterpret_cast<void*>(&PeekMessageA) && read_native_field(game, 0x4582c0, dispatch) &&
+                dispatch == reinterpret_cast<void*>(&DispatchMessageA);
+        }
         candidate->long_messages = candidate->features.chat &&
             matches_live_bytes(reference.module, chat_message_rva, ByteArray<8>{0x56, 0x8b, 0x74, 0x24, 0x0c, 0x8b, 0xc6, 0x57}) &&
             matches_live_bytes(reference.module, chat_prepare_rva, ByteArray<8>{0x55, 0x8b, 0xec, 0x81, 0xec, 0x04, 0x08, 0x00}) &&
             matches_live_bytes(reference.module, 0x66e90, ByteArray<8>{0x8b, 0x44, 0x24, 0x04, 0x80, 0x38, 0x00, 0x74});
-        if (!candidate->features.labels && !candidate->features.chat && !candidate->features.input) {
+        if (!candidate->features.labels && !candidate->features.chat && !candidate->features.input && !candidate->features.dialog) {
             Logger::write(Logger::Level::warning, "Client", "No surface has verified live sites, original paths retained.");
             return false;
         }
@@ -1559,6 +2163,7 @@ bool install(Session& session) noexcept {
         verified_report(candidate->features.chat, session.report.chat);
         verified_report(candidate->features.input, session.report.input);
         verified_report(candidate->features.labels, session.report.labels);
+        verified_report(candidate->features.dialog, session.report.dialog);
         const auto minhook_status = MH_Initialize();
         if (minhook_status != MH_OK && minhook_status != MH_ERROR_ALREADY_INITIALIZED) {
             hook_call_succeeded(minhook_status, "MH_Initialize", 0);
@@ -1588,6 +2193,10 @@ bool install(Session& session) noexcept {
         if (session.features.labels) {
             session.report.labels = {FeatureState::active, "verified DL-R1 hooks active"};
         }
+        if (session.features.dialog) {
+            session.report.dialog = {FeatureState::active, "verified DL-R1 dialog hooks active"};
+        }
+        Logger::write(Logger::Level::info, "Hooks", candidate->features.dialog ? "Verified DL-R1 dialog hooks active." : "Dialogs remain native.");
         Logger::write(Logger::Level::info, "Hooks", candidate->features.labels ? "Verified DL-R1 label hooks active." : "Labels remain native.");
         Logger::write(Logger::Level::info, "Hooks", candidate->features.chat ? "Verified DL-R1 chat hooks active." : "Chat remains native.");
         Logger::write(Logger::Level::info, "Hooks", candidate->features.input ? "Verified DL-R1 Unicode input hooks active." : "Input remains native.");

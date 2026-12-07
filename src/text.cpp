@@ -177,4 +177,147 @@ Utf8Result encode_text(std::wstring_view text, Size byte_limit) noexcept {
     }
 }
 
+Size EditBuffer::boundary(Size position) const noexcept {
+    position = std::min(position, text_.size());
+    if (position && position < text_.size() && text_[position] >= 0xdc00 && text_[position] <= 0xdfff) {
+        --position;
+    }
+    return position;
+}
+
+Size EditBuffer::adjacent(Size position, bool backward) const noexcept {
+    if (backward) {
+        return position ? boundary(position - 1) : 0;
+    }
+    if (position >= text_.size()) {
+        return text_.size();
+    }
+
+    const auto next = position + 1;
+
+    return next < text_.size() && text_[next] >= 0xdc00 && text_[next] <= 0xdfff ? next + 1 : next;
+}
+
+void EditBuffer::select(Size caret, Size anchor) noexcept {
+    caret_ = boundary(caret);
+    anchor_ = boundary(anchor);
+}
+
+TextStatus EditBuffer::replace(std::wstring_view insertion) noexcept {
+    if (editing_ && edit_status_ != TextStatus::ready) {
+        return edit_status_;
+    }
+
+    if (std::any_of(insertion.begin(), insertion.end(), [](wchar_t value) {
+            return value < 0x20 || value == 0x7f;
+        })) {
+        return reject_edit(insertion.find(L'\0') == std::wstring_view::npos ? TextStatus::invalid_control : TextStatus::embedded_nul);
+    }
+
+    if (insertion.size() > byte_limit_) {
+        return reject_edit(TextStatus::too_long);
+    }
+
+    try {
+        const auto first = std::min(caret_, anchor_);
+        const auto last = std::max(caret_, anchor_);
+        std::wstring candidate = text_;
+        candidate.replace(first, last - first, insertion);
+        const auto encoded = encode_text(candidate, byte_limit_);
+        if (encoded.status != TextStatus::ready) {
+            return reject_edit(encoded.status);
+        }
+        text_.swap(candidate);
+        caret_ = anchor_ = first + insertion.size();
+        return TextStatus::ready;
+    } catch (...) {
+        return reject_edit(TextStatus::unavailable);
+    }
+}
+
+TextStatus EditBuffer::begin_edit() noexcept {
+    if (editing_) {
+        return edit_status_;
+    }
+    try {
+        checkpoint_ = text_;
+        checkpoint_caret_ = caret_;
+        checkpoint_anchor_ = anchor_;
+        editing_ = true;
+        edit_status_ = TextStatus::ready;
+        return TextStatus::ready;
+    } catch (...) {
+        editing_ = true;
+        edit_status_ = TextStatus::unavailable;
+        return TextStatus::unavailable;
+    }
+}
+
+void EditBuffer::finish_edit() noexcept {
+    editing_ = false;
+    edit_status_ = TextStatus::ready;
+    checkpoint_.clear();
+}
+
+void EditBuffer::cancel_edit() noexcept {
+    reject_edit(TextStatus::unavailable);
+    finish_edit();
+}
+
+TextStatus EditBuffer::reject_edit(TextStatus status) noexcept {
+    if (editing_ && edit_status_ == TextStatus::ready) {
+        text_.swap(checkpoint_);
+        caret_ = checkpoint_caret_;
+        anchor_ = checkpoint_anchor_;
+        edit_status_ = status;
+    }
+    return status;
+}
+
+TextStatus EditBuffer::assign(std::wstring_view text) noexcept {
+    if (editing_ && edit_status_ != TextStatus::ready) {
+        return edit_status_;
+    }
+    const auto old_caret = caret_;
+    const auto old_anchor = anchor_;
+    caret_ = text_.size();
+    anchor_ = 0;
+    const auto status = replace(text);
+    if (status != TextStatus::ready && (!editing_ || edit_status_ == TextStatus::ready)) {
+        caret_ = old_caret;
+        anchor_ = old_anchor;
+    }
+    return status;
+}
+
+void EditBuffer::erase(bool backward) noexcept {
+    if (editing_ && edit_status_ != TextStatus::ready) {
+        return;
+    }
+    const auto old_anchor = anchor_;
+    if (caret_ == anchor_) {
+        anchor_ = adjacent(caret_, backward);
+    }
+    if (replace({}) != TextStatus::ready && (!editing_ || edit_status_ == TextStatus::ready)) {
+        anchor_ = old_anchor;
+    }
+}
+
+void EditBuffer::move(bool backward, bool extend, bool word) noexcept {
+    if (!extend && caret_ != anchor_ && !word) {
+        caret_ = backward ? std::min(caret_, anchor_) : std::max(caret_, anchor_);
+    } else {
+        auto position = adjacent(caret_, backward);
+        if (word) {
+            while (position && position < text_.size() && !std::iswspace(text_[backward ? position - 1 : position])) {
+                position = adjacent(position, backward);
+            }
+        }
+        caret_ = position;
+    }
+    if (!extend) {
+        anchor_ = caret_;
+    }
+}
+
 } // namespace SAVi::Unicode

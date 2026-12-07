@@ -63,7 +63,7 @@ set(SAVI_SOURCES
     src/runtime.cpp src/config.cpp src/logger.cpp src/client.cpp
     src/common/scope_exit.hpp src/common/types.hpp
     src/text.cpp src/renderer.cpp
-    src/unicode_chat.cpp src/unicode_input.cpp src/unicode_labels.cpp)
+    src/unicode_chat.cpp src/unicode_input.cpp src/unicode_labels.cpp src/unicode_dialog.cpp)
 
 add_library(savi MODULE src/plugin.cpp ${SAVI_SOURCES} src/savi.def
     "${CMAKE_CURRENT_BINARY_DIR}/generated/version.rc")

@@ -4,6 +4,7 @@
 #include "unicode_chat.hpp"
 #include "unicode_input.hpp"
 #include "unicode_labels.hpp"
+#include "unicode_dialog.hpp"
 #include "logger.hpp"
 #include <atomic>
 #include <array>
@@ -24,12 +25,15 @@ struct AddonRuntime {
     UnicodeChat::Feature chat;
     UnicodeInput::Feature input;
     UnicodeLabels::Feature labels;
+    UnicodeDialog::Feature dialog;
     explicit AddonRuntime(Config::Options configured)
         : options(std::move(configured)), session(options), chat(session, rendering, options.locale),
-          input(session, session.input_binding, rendering, options.locale), labels(session, rendering, options.locale) {
+          input(session, session.input_binding, rendering, options.locale), labels(session, rendering, options.locale),
+          dialog(session, rendering, options.locale) {
         session.chat = &chat;
         session.input = &input;
         session.labels = &labels;
+        session.dialog = &dialog;
         session.rendering = &rendering;
     }
 };
@@ -99,7 +103,8 @@ void initialize(HINSTANCE module) noexcept {
         log_feature("UnicodeChat", candidate->session.report.chat);
         log_feature("UnicodeInput", candidate->session.report.input);
         log_feature("UnicodeLabels", candidate->session.report.labels);
-        
+        log_feature("UnicodeDialog", candidate->session.report.dialog);
+
         if (candidate->session.published) {
             candidate.release();
         }

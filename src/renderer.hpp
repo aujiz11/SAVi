@@ -29,6 +29,7 @@ struct TextStyle {
     float shadow_offset = 1.0f;
     float line_height = 0;
     float baseline = 0;
+    float tab_stop_px = 0;
     unsigned font_weight = 400;
     U32 shadow_argb = 0xff000000u;
     bool wrap = false;
@@ -91,6 +92,7 @@ class Renderer {
     bool initialize() noexcept;
 
     std::shared_ptr<const PreparedText> prepare(const StyledText& text, const TextStyle& style) noexcept;
+    std::shared_ptr<const PreparedText> measure(const StyledText& text, const TextStyle& style) noexcept;
     UploadedText upload(const StyledText& text, const TextStyle& style, IDirect3DDevice9* device) noexcept;
     bool draw_screen(
         const UploadedText& text, IDirect3DDevice9* device, float x, float y, RECT clip, const std::vector<RECT>& selection, const RECT* caret) noexcept;

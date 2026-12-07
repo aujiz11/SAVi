@@ -9,163 +9,14 @@
 
 namespace SAVi::UnicodeInput {
 using Unicode::encode_text;
-Size InputBuffer::boundary(Size position) const noexcept {
-    position = std::min(position, text_.size());
-    if (position && position < text_.size() && text_[position] >= 0xdc00 && text_[position] <= 0xdfff) 
-    {
-        --position;
-    }
-    return position;
-}
-
-Size InputBuffer::adjacent(Size position, bool backward) const noexcept {
-    if (backward) 
-    {
-        return position ? boundary(position - 1) : 0;
-    }
-    if (position >= text_.size()) 
-    {
-        return text_.size();
-    }
-
-    const auto next = position + 1;
-
-    return next < text_.size() && text_[next] >= 0xdc00 && text_[next] <= 0xdfff ? next + 1 : next;
-}
-
-void InputBuffer::select(Size caret, Size anchor) noexcept {
-    caret_ = boundary(caret);
-    anchor_ = boundary(anchor);
-}
-
-TextStatus InputBuffer::replace(std::wstring_view insertion) noexcept {
-    if (editing_ && edit_status_ != TextStatus::ready) 
-    {
-        return edit_status_;
-    }
-
-    if (std::any_of(insertion.begin(), insertion.end(), [](wchar_t value) {
-            return value < 0x20 || value == 0x7f;
-        })) 
-    {
-        return reject_edit(insertion.find(L'\0') == std::wstring_view::npos ? TextStatus::invalid_control : TextStatus::embedded_nul);
-    }
-
-    if (insertion.size() > byte_limit_) 
-    {
-        return reject_edit(TextStatus::too_long);
-    }
-
-    try {
-        const auto first = std::min(caret_, anchor_);
-        const auto last = std::max(caret_, anchor_);
-        std::wstring candidate = text_;
-        candidate.replace(first, last - first, insertion);
-        const auto encoded = encode_text(candidate, byte_limit_);
-        if (encoded.status != TextStatus::ready) {
-            return reject_edit(encoded.status);
-        }
-        text_.swap(candidate);
-        caret_ = anchor_ = first + insertion.size();
-        return TextStatus::ready;
-    } catch (...) {
-        return reject_edit(TextStatus::unavailable);
-    }
-}
-
-TextStatus InputBuffer::begin_edit() noexcept {
-    if (editing_) {
-        return edit_status_;
-    }
-    try {
-        checkpoint_ = text_;
-        checkpoint_caret_ = caret_;
-        checkpoint_anchor_ = anchor_;
-        editing_ = true;
-        edit_status_ = TextStatus::ready;
-        return TextStatus::ready;
-    } catch (...) {
-        editing_ = true;
-        edit_status_ = TextStatus::unavailable;
-        return TextStatus::unavailable;
-    }
-}
-
-void InputBuffer::finish_edit() noexcept {
-    editing_ = false;
-    edit_status_ = TextStatus::ready;
-    checkpoint_.clear();
-}
-
-void InputBuffer::cancel_edit() noexcept {
-    reject_edit(TextStatus::unavailable);
-    finish_edit();
-}
-
-TextStatus InputBuffer::reject_edit(TextStatus status) noexcept {
-    if (editing_ && edit_status_ == TextStatus::ready) {
-        text_.swap(checkpoint_);
-        caret_ = checkpoint_caret_;
-        anchor_ = checkpoint_anchor_;
-        edit_status_ = status;
-    }
-    return status;
-}
-
-TextStatus InputBuffer::assign(std::wstring_view text) noexcept {
-    if (editing_ && edit_status_ != TextStatus::ready) {
-        return edit_status_;
-    }
-    const auto old_caret = caret_;
-    const auto old_anchor = anchor_;
-    caret_ = text_.size();
-    anchor_ = 0;
-    const auto status = replace(text);
-    if (status != TextStatus::ready && (!editing_ || edit_status_ == TextStatus::ready)) {
-        caret_ = old_caret;
-        anchor_ = old_anchor;
-    }
-    return status;
-}
-
-void InputBuffer::erase(bool backward) noexcept {
-    if (editing_ && edit_status_ != TextStatus::ready) {
-        return;
-    }
-    const auto old_anchor = anchor_;
-    if (caret_ == anchor_) {
-        anchor_ = adjacent(caret_, backward);
-    }
-    if (replace({}) != TextStatus::ready && (!editing_ || edit_status_ == TextStatus::ready)) {
-        anchor_ = old_anchor;
-    }
-}
-
-void InputBuffer::move(bool backward, bool extend, bool word) noexcept {
-    if (!extend && caret_ != anchor_ && !word) {
-        caret_ = backward ? std::min(caret_, anchor_) : std::max(caret_, anchor_);
-    } else {
-        auto position = adjacent(caret_, backward);
-        if (word) {
-            while (position && position < text_.size() && !std::iswspace(text_[backward ? position - 1 : position])) {
-                position = adjacent(position, backward);
-            }
-        }
-        caret_ = position;
-    }
-    if (!extend) {
-        anchor_ = caret_;
-    }
-}
-
 void InputBuffer::remember() {
-    finish_edit();
-    if (!text_.empty()) {
+    edit_.finish_edit();
+    if (!edit_.text().empty()) {
         auto history = history_;
         for (Size i = std::min(history_size_, history_.size() - 1); i; --i) {
             history[i] = history_[i - 1];
         }
-        history[0] = text_;
+        history[0] = edit_.text();
         history_.swap(history);
         history_size_ = std::min(history_size_ + 1, history_.size());
     }
@@ -174,20 +25,20 @@ void InputBuffer::remember() {
 }
 
 void InputBuffer::recall(bool backward) {
-    finish_edit();
+    edit_.finish_edit();
     if (backward) {
         if (recall_index_ >= history_size_) {
             return;
         }
         if (!recall_index_) {
-            saved_draft_ = text_;
+            saved_draft_ = edit_.text();
         }
-        if (assign(history_[recall_index_]) == TextStatus::ready) {
+        if (edit_.assign(history_[recall_index_]) == TextStatus::ready) {
             ++recall_index_;
         }
     } else if (recall_index_) {
         const auto index = recall_index_ - 1;
-        if (assign(index ? history_[index - 1] : saved_draft_) == TextStatus::ready) {
+        if (edit_.assign(index ? history_[index - 1] : saved_draft_) == TextStatus::ready) {
             recall_index_ = index;
         }
     }
@@ -195,116 +46,18 @@ void InputBuffer::recall(bool backward) {
 
 // Clipboard, IME and scoped keyboard observation
 bool copy_clipboard_text(const wchar_t* value, SIZE_T capacity_bytes, std::wstring& text) {
-    if (!value || capacity_bytes < sizeof(wchar_t)) {
-        return false;
-    }
-
-    const auto* end = std::wmemchr(value, 0, std::min<Size>(capacity_bytes / sizeof(wchar_t), byte_limit + 1));
-    if (!end) {
-        return false;
-    }
-    text.assign(value, end);
-    return true;
-}
-
-static bool read_clipboard_text(HWND window, std::wstring& text) {
-    bool opened = false;
-    DWORD error = ERROR_SUCCESS;
-    for (unsigned attempt = 0; attempt < 10; ++attempt) {
-        if (OpenClipboard(window)) {
-            opened = true;
-            break;
-        }
-        error = GetLastError();
-
-        if (attempt != 9) {
-            Sleep(1);
-        }
-    }
-
-    if (!opened) {
-        static Logger::OnceNotice clipboard_busy;
-        clipboard_busy.write_code(Logger::Level::warning, "Input", "OpenClipboard unavailable after bounded retries", error);
-        return false;
-    }
-
-    const Common::ScopeExit close_clipboard([]() noexcept {
-        CloseClipboard();
-    });
-
-    const HANDLE handle = GetClipboardData(CF_UNICODETEXT);
-    const SIZE_T size = handle ? GlobalSize(handle) : 0;
-
-    if (size < sizeof(wchar_t)) {
-        return false;
-    }
-    const auto* value = static_cast<const wchar_t*>(GlobalLock(handle));
-    if (!value) {
-        return false;
-    }
-
-    const Common::ScopeExit unlock_text([handle]() noexcept {
-        GlobalUnlock(handle);
-    });
-
-    return copy_clipboard_text(value, size, text);
+    return Client::copy_clipboard_text(value, capacity_bytes, byte_limit, text);
 }
 
 bool Feature::copy_input_selection(HWND window) noexcept {
     const auto& buffer = state_.buffer;
     const auto start = std::min(buffer.caret(), buffer.anchor());
     const auto length = std::max(buffer.caret(), buffer.anchor()) - start;
-    if (!length || !OpenClipboard(window)) {
-        return false;
-    }
-
-    const Common::ScopeExit close_clipboard([]() noexcept {
-        CloseClipboard();
-    });
-
-    const auto bytes = (length + 1) * sizeof(wchar_t);
-    const HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!memory) {
-        return false;
-    }
-
-    Common::ScopeExit free_memory([memory]() noexcept {
-        GlobalFree(memory);
-    });
-    {
-        auto* target = static_cast<wchar_t*>(GlobalLock(memory));
-        if (!target) {
-            return false;
-        }
-        const Common::ScopeExit unlock_text([memory]() noexcept {
-            GlobalUnlock(memory);
-        });
-        std::wmemcpy(target, buffer.text().data() + start, length);
-        target[length] = 0;
-    }
-    if (!EmptyClipboard() || !SetClipboardData(CF_UNICODETEXT, memory)) {
-        return false;
-    }
-
-    free_memory.release();
-    return true;
-}
-
-static bool read_ime_string(HIMC context, DWORD kind, std::wstring& text) {
-    const LONG bytes = ImmGetCompositionStringW(context, kind, nullptr, 0);
-    if (bytes < 0 || bytes % sizeof(wchar_t) || bytes > static_cast<LONG>(Unicode::max_input_bytes)) {
-        return false;
-    }
-    text.resize(static_cast<Size>(bytes) / sizeof(wchar_t));
-    if (!bytes) {
-        return true;
-    }
-    return ImmGetCompositionStringW(context, kind, text.data(), static_cast<DWORD>(bytes)) == bytes;
+    return Client::write_clipboard_text(window, std::wstring_view(buffer.text()).substr(start, length));
 }
 
 void Feature::observe_key(WPARAM message, const KBDLLHOOKSTRUCT& key) noexcept {
-    if (input_active() && state_.phase == Phase::editing && GetForegroundWindow() == binding_.window) 
-    {
+    if (input_active() && state_.phase == Phase::editing && GetForegroundWindow() == window_.window) {
         auto& input = state_;
         const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
         unsigned modifier = 0;
@@ -355,35 +108,6 @@ void Feature::observe_key(WPARAM message, const KBDLLHOOKSTRUCT& key) noexcept {
     }
 }
 
-namespace {
-    Feature* observer_owner = nullptr;
-    LRESULT CALLBACK keyboard_proc(int code, WPARAM message, LPARAM data) noexcept {
-        if (code == HC_ACTION && observer_owner) {
-            observer_owner->observe_key(message, *reinterpret_cast<const KBDLLHOOKSTRUCT*>(data));
-        }
-        return CallNextHookEx(nullptr, code, message, data);
-    }
-} // namespace
-
-static HHOOK start_keyboard_observer(Feature& owner) noexcept {
-    HMODULE module = nullptr;
-    if (!GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&keyboard_proc), &module)) {
-        return nullptr;
-    }
-    observer_owner = &owner;
-    auto hook = SetWindowsHookExW(WH_KEYBOARD_LL, &keyboard_proc, module, 0);
-    if (!hook) {
-        observer_owner = nullptr;
-    }
-    return hook;
-}
-
-static void stop_keyboard_observer(HHOOK hook) noexcept {
-    UnhookWindowsHookEx(hook);
-    observer_owner = nullptr;
-}
-
 // Editing and submission
 void Feature::input_error(const char* message) noexcept {
     auto& input = state_;
@@ -402,17 +126,17 @@ void Feature::input_error(const char* message) noexcept {
 
 bool Feature::input_active() noexcept {
     const auto& input = state_;
-    return binding_.thread_id.load(std::memory_order_acquire) == GetCurrentThreadId() && input.phase != Phase::closed && binding_.owner &&
+    return window_.thread_id.load(std::memory_order_acquire) == GetCurrentThreadId() && input.phase != Phase::closed && binding_.owner &&
         Client::input_enabled(binding_.owner);
 }
 
 void Feature::block_input(const char* reason) noexcept {
     auto& input = state_;
     input.phase = Phase::blocked;
-    if (input.composing && binding_.window) {
-        if (const auto context = ImmGetContext(binding_.window)) {
+    if (input.composing && window_.window) {
+        if (const auto context = ImmGetContext(window_.window)) {
             ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
-            ImmReleaseContext(binding_.window, context);
+            ImmReleaseContext(window_.window, context);
         }
     }
     input.buffer.cancel_edit();
@@ -423,11 +147,11 @@ void Feature::block_input(const char* reason) noexcept {
     input.dragging = false;
     input.rendering_available = false;
     input.layout.reset();
-    if (binding_.window && GetCapture() == binding_.window) {
+    if (window_.window && GetCapture() == window_.window) {
         ReleaseCapture();
     }
     if (input.keyboard_hook) {
-        stop_keyboard_observer(input.keyboard_hook);
+        Client::stop_keyboard_observer(session_, Client::TextInputOwner::chat);
         input.keyboard_hook = nullptr;
     }
     input_error(reason);
@@ -439,11 +163,11 @@ bool Feature::project_input() noexcept {
     if (input.phase == Phase::blocked || input.phase == Phase::closed) {
         return false;
     }
-    if (binding_.thread_id.load(std::memory_order_acquire) != GetCurrentThreadId() || !binding_.owner || !binding_.window || !binding_.previous) {
+    if (window_.thread_id.load(std::memory_order_acquire) != GetCurrentThreadId() || !binding_.owner || !window_.window || !window_.previous) {
         block_input("Input window binding unavailable, draft retained and sending blocked.");
         return false;
     }
-    if (!Client::owns_input_window(binding_)) {
+    if (!Client::owns_input_window(window_)) {
         chain_error();
         return false;
     }
@@ -545,7 +269,7 @@ void Feature::input_ime_composition(HWND window, LPARAM flags) {
 
     if (flags & GCS_RESULTSTR) {
         std::wstring result;
-        if (read_ime_string(context, GCS_RESULTSTR, result)) {
+        if (Client::read_ime_string(context, GCS_RESULTSTR, result)) {
             replace_input(result);
         } else {
             input_error("Invalid IME result size, draft retained.");
@@ -553,10 +277,11 @@ void Feature::input_ime_composition(HWND window, LPARAM flags) {
         input.composition.clear();
         input.block_enter |= (GetKeyState(VK_RETURN) & 0x8000) != 0;
     }
-    
+
     if (flags & GCS_COMPSTR) {
         std::wstring preedit;
-        if (read_ime_string(context, GCS_COMPSTR, preedit) && Unicode::encode_text(preedit, Unicode::max_input_bytes).status == Unicode::TextStatus::ready) {
+        if (Client::read_ime_string(context, GCS_COMPSTR, preedit) &&
+            Unicode::encode_text(preedit, Unicode::max_input_bytes).status == Unicode::TextStatus::ready) {
             input.composition = std::move(preedit);
             const LONG cursor = ImmGetCompositionStringW(context, GCS_CURSORPOS, nullptr, 0);
             input.composition_caret = cursor < 0 ? 0 : std::min(static_cast<Size>(cursor), input.composition.size());
@@ -585,11 +310,11 @@ void Feature::submit_input(void* owner) {
         input_error("Input composition or Unicode scalar is incomplete, draft retained.");
         return;
     }
-    if (!binding_.window || !binding_.previous) {
+    if (!window_.window || !window_.previous) {
         block_input("Input window binding unavailable, draft retained and sending blocked.");
         return;
     }
-    if (!Client::owns_input_window(binding_)) {
+    if (!Client::owns_input_window(window_)) {
         chain_error();
         return;
     }
@@ -634,7 +359,7 @@ bool Feature::handle_input_message(HWND window, UINT message, WPARAM wparam, LPA
     if (!input_active()) {
         return false;
     }
-    if (input.phase == Phase::editing && !Client::owns_input_window(binding_)) {
+    if (input.phase == Phase::editing && !Client::owns_input_window(window_)) {
         chain_error();
     }
     if (input.phase != Phase::editing) {
@@ -705,7 +430,7 @@ bool Feature::handle_input_message(HWND window, UINT message, WPARAM wparam, LPA
             input.buffer.finish_edit();
         }
         std::wstring text;
-        if (!read_clipboard_text(window, text)) {
+        if (!Client::read_clipboard_text(window, byte_limit, text)) {
             input.buffer.cancel_edit();
             project_input();
             input_error("Unicode clipboard unavailable or exceeds the 255-byte input limit, paste rejected.");
@@ -860,11 +585,11 @@ bool Feature::prepare_input() noexcept {
         return false;
     }
     if (state_.keyboard_hook) {
-        stop_keyboard_observer(state_.keyboard_hook);
+        Client::stop_keyboard_observer(session_, Client::TextInputOwner::chat);
         state_.keyboard_hook = nullptr;
     }
     SetLastError(ERROR_SUCCESS);
-    state_.keyboard_hook = start_keyboard_observer(*this);
+    state_.keyboard_hook = Client::start_keyboard_observer(session_, Client::TextInputOwner::chat);
     if (!state_.keyboard_hook) {
         Logger::write_code(Logger::Level::warning, "Input", "Keyboard observer registration failed.", GetLastError());
         block_input("Input keyboard observer unavailable, draft retained and sending blocked.");
@@ -878,7 +603,7 @@ bool Feature::prepare_input() noexcept {
         return true;
     }
     if (attachment.state == Client::InputAttachState::attached) {
-        if (!Client::rollback_input_window(binding_)) {
+        if (!Client::rollback_input_window(window_)) {
             Logger::write(Logger::Level::error, "Input", "Input preparation failed, live window binding retained for safe forwarding.");
         }
     }
@@ -891,12 +616,12 @@ void Feature::open(void* owner) noexcept {
         Logger::write(Logger::Level::warning, "Input", "Input open outside the render thread rejected, draft retained.");
         return;
     }
-    const auto thread = binding_.thread_id.load(std::memory_order_acquire);
+    const auto thread = window_.thread_id.load(std::memory_order_acquire);
     if (thread && thread != GetCurrentThreadId()) {
         Logger::write(Logger::Level::warning, "Input", "Input open outside the bound window thread rejected, draft retained.");
         return;
     }
-    binding_.thread_id.store(GetCurrentThreadId(), std::memory_order_release);
+    window_.thread_id.store(GetCurrentThreadId(), std::memory_order_release);
     binding_.owner = owner;
     input.phase = Phase::opening;
     input.buffer.finish_edit();
@@ -913,12 +638,12 @@ void Feature::open(void* owner) noexcept {
     if (!prepare_input()) {
         return;
     }
-    DefWindowProcW(binding_.window, WM_IME_SETCONTEXT, TRUE, ISC_SHOWUIALL & ~static_cast<LPARAM>(ISC_SHOWUICOMPOSITIONWINDOW));
+    DefWindowProcW(window_.window, WM_IME_SETCONTEXT, TRUE, ISC_SHOWUIALL & ~static_cast<LPARAM>(ISC_SHOWUICOMPOSITIONWINDOW));
 }
 
 void Feature::close(void* owner) noexcept {
     auto& input = state_;
-    if (binding_.thread_id.load(std::memory_order_acquire) == GetCurrentThreadId() && owner == binding_.owner) {
+    if (window_.thread_id.load(std::memory_order_acquire) == GetCurrentThreadId() && owner == binding_.owner) {
         if (input.replacement_pending) {
             input.buffer.cancel_edit();
             project_input();
@@ -926,10 +651,10 @@ void Feature::close(void* owner) noexcept {
             input.buffer.finish_edit();
         }
 
-        if (input.composing && binding_.window) {
-            if (const auto context = ImmGetContext(binding_.window)) {
+        if (input.composing && window_.window) {
+            if (const auto context = ImmGetContext(window_.window)) {
                 ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
-                ImmReleaseContext(binding_.window, context);
+                ImmReleaseContext(window_.window, context);
             }
         }
 
@@ -939,16 +664,16 @@ void Feature::close(void* owner) noexcept {
         input.layout.reset();
         input.dragging = false;
 
-        if (binding_.window && GetCapture() == binding_.window) {
+        if (window_.window && GetCapture() == window_.window) {
             ReleaseCapture();
         }
 
-        if (binding_.window) {
-            DefWindowProcW(binding_.window, WM_IME_SETCONTEXT, TRUE, 0);
+        if (window_.window) {
+            DefWindowProcW(window_.window, WM_IME_SETCONTEXT, TRUE, 0);
         }
 
         if (input.keyboard_hook) {
-            stop_keyboard_observer(input.keyboard_hook);
+            Client::stop_keyboard_observer(session_, Client::TextInputOwner::chat);
             input.keyboard_hook = nullptr;
         }
         input.phase = Phase::closed;
@@ -957,7 +682,7 @@ void Feature::close(void* owner) noexcept {
 }
 
 void Feature::process(void* owner) noexcept {
-    if (binding_.thread_id.load(std::memory_order_acquire) != GetCurrentThreadId()) {
+    if (window_.thread_id.load(std::memory_order_acquire) != GetCurrentThreadId()) {
         static Logger::OnceNotice wrong_thread;
         wrong_thread.write(Logger::Level::warning, "Input", "Submission outside the input thread rejected, Unicode draft retained.");
         return;
@@ -989,8 +714,7 @@ bool Feature::message(HWND window, UINT message, WPARAM wparam, LPARAM lparam, L
     try {
         return handle_input_message(window, message, wparam, lparam, result);
     } catch (...) {
-        if (input_active()) 
-        {
+        if (input_active()) {
             state_.buffer.cancel_edit();
             state_.replacement_pending = false;
             project_input();
@@ -1002,9 +726,8 @@ bool Feature::message(HWND window, UINT message, WPARAM wparam, LPARAM lparam, L
     }
 }
 void Feature::destroyed() noexcept {
-    if (state_.keyboard_hook) 
-    {
-        stop_keyboard_observer(state_.keyboard_hook);
+    if (state_.keyboard_hook) {
+        Client::stop_keyboard_observer(session_, Client::TextInputOwner::chat);
         state_.keyboard_hook = nullptr;
     }
     state_.buffer.cancel_edit();
@@ -1024,15 +747,14 @@ void Feature::chain_error() noexcept {
 // Layout, caret and selection
 void Feature::input_click(LPARAM position, bool extend) noexcept {
     auto& input = state_;
-    if (!input.layout || input.composing) 
-    {
+    if (!input.layout || input.composing) {
         return;
     }
 
     Unicode::PreparedText::Hit hit;
 
-    if (input.layout->hit_point(static_cast<float>(GET_X_LPARAM(position)) - input.origin_x, static_cast<float>(GET_Y_LPARAM(position)) - input.origin_y, hit)) 
-    {
+    if (input.layout->hit_point(
+            static_cast<float>(GET_X_LPARAM(position)) - input.origin_x, static_cast<float>(GET_Y_LPARAM(position)) - input.origin_y, hit)) {
         const auto caret = hit.position + (hit.trailing ? hit.length : 0);
         input.buffer.select(caret, extend ? input.buffer.anchor() : caret);
         project_input();
@@ -1067,7 +789,7 @@ bool Feature::draw_input(void* edit, IDirect3DDevice9* device, float elapsed) {
     if (!Client::read_input_render_context(session_, edit, locale_, context)) {
         return false;
     }
-    
+
     if (!Client::input_sprite_matches(context.sprite, device)) {
         return false;
     }
@@ -1117,7 +839,7 @@ bool Feature::draw_input(void* edit, IDirect3DDevice9* device, float elapsed) {
             selected.push_back({left, top, left + static_cast<LONG>(hit.width), top + static_cast<LONG>(hit.height)});
         }
     }
-    
+
     const LONG caret_x = static_cast<LONG>(input.origin_x + caret.x);
     const LONG caret_y = static_cast<LONG>(input.origin_y + caret.y);
     RECT caret_rect{caret_x, caret_y, caret_x + 1, caret_y + static_cast<LONG>(caret.height)};
@@ -1135,10 +857,8 @@ bool Feature::draw_input(void* edit, IDirect3DDevice9* device, float elapsed) {
     }
 
     input.rendering_available = rendering_.renderer.draw_screen(
-        uploaded, device, input.origin_x, input.origin_y, clip, selected, 
-        (GetTickCount64() / 500) % 2 == 0 ? &caret_rect : nullptr
-    );
-    
+        uploaded, device, input.origin_x, input.origin_y, clip, selected, (GetTickCount64() / 500) % 2 == 0 ? &caret_rect : nullptr);
+
     if (!input.rendering_available) {
         input_error("Unicode input drawing unavailable, draft retained.");
     } else if (input.phase == Phase::editing) {
@@ -1146,12 +866,12 @@ bool Feature::draw_input(void* edit, IDirect3DDevice9* device, float elapsed) {
         rendered.write(Logger::Level::info, "Input", "Unicode input rendered with shared DirectWrite caret and hit testing.");
     }
 
-    if (const auto context_handle = binding_.window ? ImmGetContext(binding_.window) : nullptr) {
+    if (const auto context_handle = window_.window ? ImmGetContext(window_.window) : nullptr) {
         CANDIDATEFORM candidate{0, CFS_EXCLUDE, {caret_x, caret_y + static_cast<LONG>(caret.height)}, caret_rect};
         ImmSetCandidateWindow(context_handle, &candidate);
         COMPOSITIONFORM composition{CFS_POINT, {caret_x, caret_y}, clip};
         ImmSetCompositionWindow(context_handle, &composition);
-        ImmReleaseContext(binding_.window, context_handle);
+        ImmReleaseContext(window_.window, context_handle);
     }
 
     if (!input.error.empty() && (input.phase == Phase::blocked || GetTickCount64() < input.error_until)) {
@@ -1177,7 +897,7 @@ bool Feature::render(void* edit, IDirect3DDevice9* device, float elapsed) noexce
     }
 
     try {
-        if (state_.phase == Phase::editing && !Client::owns_input_window(binding_)) {
+        if (state_.phase == Phase::editing && !Client::owns_input_window(window_)) {
             chain_error();
         }
         if (state_.phase == Phase::opening) {

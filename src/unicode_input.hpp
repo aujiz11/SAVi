@@ -16,46 +16,49 @@ inline constexpr Size byte_limit = 255;
 
 class InputBuffer {
     public:
-    explicit InputBuffer(Size limit) noexcept : byte_limit_(limit) {}
-
+    explicit InputBuffer(Size limit) noexcept : edit_(limit) {}
     const std::wstring& text() const noexcept {
-        return text_;
+        return edit_.text();
     }
     Size caret() const noexcept {
-        return caret_;
+        return edit_.caret();
     }
     Size anchor() const noexcept {
-        return anchor_;
+        return edit_.anchor();
     }
-    void select(Size caret, Size anchor) noexcept;
-    TextStatus replace(std::wstring_view insertion) noexcept;
-    TextStatus assign(std::wstring_view text) noexcept;
-    void erase(bool backward) noexcept;
-    void move(bool backward, bool extend, bool word = false) noexcept;
-    TextStatus begin_edit() noexcept;
-    void finish_edit() noexcept;
-    void cancel_edit() noexcept;
+    void select(Size caret, Size anchor) noexcept {
+        edit_.select(caret, anchor);
+    }
+    TextStatus replace(std::wstring_view text) noexcept {
+        return edit_.replace(text);
+    }
+    TextStatus assign(std::wstring_view text) noexcept {
+        return edit_.assign(text);
+    }
+    void erase(bool backward) noexcept {
+        edit_.erase(backward);
+    }
+    void move(bool backward, bool extend, bool word = false) noexcept {
+        edit_.move(backward, extend, word);
+    }
+    TextStatus begin_edit() noexcept {
+        return edit_.begin_edit();
+    }
+    void finish_edit() noexcept {
+        edit_.finish_edit();
+    }
+    void cancel_edit() noexcept {
+        edit_.cancel_edit();
+    }
     void remember();
     void recall(bool backward);
 
     private:
-    Size boundary(Size position) const noexcept;
-    Size adjacent(Size position, bool backward) const noexcept;
-    TextStatus reject_edit(TextStatus status) noexcept;
-
-    Size byte_limit_;
-    std::wstring text_;
-    Size caret_ = 0;
-    Size anchor_ = 0;
+    Unicode::EditBuffer edit_;
     std::array<std::wstring, 10> history_;
     Size history_size_ = 0;
     Size recall_index_ = 0;
     std::wstring saved_draft_;
-    std::wstring checkpoint_;
-    Size checkpoint_caret_ = 0;
-    Size checkpoint_anchor_ = 0;
-    bool editing_ = false;
-    TextStatus edit_status_ = TextStatus::ready;
 };
 
 bool copy_clipboard_text(const wchar_t* value, SIZE_T capacity_bytes, std::wstring& text);
@@ -63,7 +66,7 @@ bool copy_clipboard_text(const wchar_t* value, SIZE_T capacity_bytes, std::wstri
 class Feature {
     public:
     Feature(Client::Session& session, Client::InputBinding& binding, Unicode::RenderContext& rendering, const std::wstring& locale) noexcept
-        : session_(session), binding_(binding), rendering_(rendering), locale_(locale) {}
+        : session_(session), binding_(binding), window_(session.window_binding), rendering_(rendering), locale_(locale) {}
     Feature(const Feature&) = delete;
     Feature& operator=(const Feature&) = delete;
     void open(void* owner) noexcept;
@@ -127,6 +130,7 @@ class Feature {
 
     Client::Session& session_;
     Client::InputBinding& binding_;
+    Client::WindowBinding& window_;
     Unicode::RenderContext& rendering_;
     const std::wstring& locale_;
     State state_;
