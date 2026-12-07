@@ -80,7 +80,7 @@ bool write_native_field(void* owner, UPtr offset, const T& value) noexcept {
     return WriteProcessMemory(GetCurrentProcess(), static_cast<U8*>(owner) + offset, &value, sizeof(value), &written) && written == sizeof(value);
 }
 
-// Verified DL-R1 identity and live sites
+// DL-R1 profile and live sites
 inline constexpr DWORD dl_timestamp = 0x5a6a3130;
 inline constexpr DWORD dl_image_size = 0x2be000;
 inline constexpr DWORD dl_entry_rva = 0xfdb60;
@@ -164,15 +164,19 @@ inline constexpr UPtr label_font_return_rva = 0x6b826;
 bool common_sites_match(HMODULE module) noexcept;
 bool label_sites_match(HMODULE module) noexcept;
 bool chat_sites_match(HMODULE module) noexcept;
-bool is_verified_dl_client(HMODULE module) noexcept;
+bool is_compatible_dl_client(HMODULE module) noexcept;
 template <Size N>
-bool matches_live_bytes(HMODULE module, UPtr rva, const ByteArray<N>& bytes) noexcept {
+bool matches_live_bytes(HMODULE module, UPtr rva, const ByteArray<N>& bytes, const char* module_name = "samp.dll") noexcept {
     ByteArray<N> actual{};
     const bool site_is_verified = read_native_field(module, rva, actual) && actual == bytes;
     if (!site_is_verified) {
         std::array<char, 192> diagnostic{};
         std::snprintf(
-            diagnostic.data(), diagnostic.size(), "Live bytes unreadable or changed at samp.dll+0x%08lx, site rejected.", static_cast<unsigned long>(rva));
+            diagnostic.data(),
+            diagnostic.size(),
+            "Live bytes unreadable or changed at %s+0x%08lx, site rejected.",
+            module_name,
+            static_cast<unsigned long>(rva));
         Logger::write(Logger::Level::warning, "Client", diagnostic.data());
     }
     return site_is_verified;
@@ -248,26 +252,28 @@ struct ModuleReference {
     }
 };
 
-} // namespace
-
-Observation observe_loaded_client() noexcept {
-    ModuleReference reference;
-    if (!GetModuleHandleExW(0, L"samp.dll", &reference.module)) {
-        return {};
-    }
-    Observation result{ObservationState::unknown};
+bool read_image_headers(HMODULE module, IMAGE_NT_HEADERS32& nt) noexcept {
     IMAGE_DOS_HEADER dos{};
-    IMAGE_NT_HEADERS32 nt{};
-    if (!read_native_field(reference.module, 0, dos)) {
-        return result;
+    if (!read_native_field(module, 0, dos)) {
+        return false;
     }
     if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < static_cast<LONG>(sizeof(dos)) || dos.e_lfanew > 0x100000) {
-        return result;
+        return false;
     }
-    if (!read_native_field(reference.module, static_cast<UPtr>(dos.e_lfanew), nt)) {
-        return result;
+    if (!read_native_field(module, static_cast<UPtr>(dos.e_lfanew), nt)) {
+        return false;
     }
-    if (nt.Signature != IMAGE_NT_SIGNATURE || nt.FileHeader.Machine != IMAGE_FILE_MACHINE_I386 || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
+    if (nt.Signature != IMAGE_NT_SIGNATURE || nt.FileHeader.Machine != IMAGE_FILE_MACHINE_I386 ||
+        nt.FileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER32) || nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
+        return false;
+    }
+    return true;
+}
+
+Observation observe_client_image(HMODULE module) noexcept {
+    Observation result{ObservationState::unknown};
+    IMAGE_NT_HEADERS32 nt{};
+    if (!read_image_headers(module, nt)) {
         return result;
     }
     result.timestamp = nt.FileHeader.TimeDateStamp;
@@ -278,10 +284,20 @@ Observation observe_loaded_client() noexcept {
 
     ByteArray<chat_render_bytes.size()> chat{};
     ByteArray<label_draw_bytes.size()> label{};
-    result.chat_bytes_match = read_native_field(reference.module, chat_render_rva, chat) && chat == chat_render_bytes;
-    result.label_bytes_match = read_native_field(reference.module, label_draw_rva, label) && label == label_draw_bytes;
+    result.chat_bytes_match = read_native_field(module, chat_render_rva, chat) && chat == chat_render_bytes;
+    result.label_bytes_match = read_native_field(module, label_draw_rva, label) && label == label_draw_bytes;
     result.state = ObservationState::dl_candidate;
     return result;
+}
+
+} // namespace
+
+Observation observe_loaded_client() noexcept {
+    ModuleReference reference;
+    if (!GetModuleHandleExW(0, L"samp.dll", &reference.module)) {
+        return {};
+    }
+    return observe_client_image(reference.module);
 }
 
 namespace {
@@ -397,21 +413,38 @@ bool chat_sites_match(HMODULE module) noexcept {
     return matches_live_bytes(module, chat_cached_call_rva, chat_cached_call_bytes);
 }
 
-bool is_verified_dl_client(HMODULE module) noexcept {
-    if (observe_loaded_client().state != ObservationState::dl_candidate) {
+bool game_layout_matches(UPtr loaded_base, const IMAGE_NT_HEADERS32& nt) noexcept {
+    // Native operands and the GTA message-loop sites require this fixed layout.
+    constexpr UPtr game_image_base = 0x400000;
+    return loaded_base == game_image_base && nt.OptionalHeader.ImageBase == game_image_base &&
+        nt.OptionalHeader.SizeOfImage >= gta_screen_width_rva + sizeof(int);
+}
+
+bool is_compatible_game(HMODULE module) noexcept {
+    IMAGE_NT_HEADERS32 nt{};
+    if (!read_image_headers(module, nt)) {
+        Logger::write(Logger::Level::warning, "Client", "GTA image is not a readable x86 PE, hooks disabled.");
+        return false;
+    }
+    if (!game_layout_matches(reinterpret_cast<UPtr>(module), nt)) {
+        Logger::write(Logger::Level::warning, "Client", "GTA image base or required address range is incompatible, hooks disabled.");
+        return false;
+    }
+    int screen_width_px = 0;
+    if (!read_native_field(module, gta_screen_width_rva, screen_width_px)) {
+        Logger::write(Logger::Level::warning, "Client", "GTA screen-width address is unavailable, hooks disabled.");
+        return false;
+    }
+    return true;
+}
+
+bool is_compatible_dl_client(HMODULE module) noexcept {
+    if (observe_client_image(module).state != ObservationState::dl_candidate) {
         Logger::write(Logger::Level::warning, "Client", "Loaded SA-MP image is not the supported DL-R1 candidate.");
         return false;
     }
     if (GetModuleHandleW(L"omp-client.dll")) {
         Logger::write(Logger::Level::warning, "Client", "omp-client.dll is loaded, this configuration remains native.");
-        return false;
-    }
-    if (!file_hash_matches(nullptr, "f01a00ce950fa40ca1ed59df0e789848c6edcf6405456274965885d0929343ac")) {
-        Logger::write(Logger::Level::warning, "Client", "GTA executable identity could not be verified, hooks disabled.");
-        return false;
-    }
-    if (!file_hash_matches(module, "10d12316c2977ab6f9041b615003b6d2f2adeed0a414045493b9f2b8d3b12880")) {
-        Logger::write(Logger::Level::warning, "Client", "samp.dll identity could not be verified, hooks disabled.");
         return false;
     }
     return common_sites_match(module);
@@ -1457,7 +1490,7 @@ bool install(Session& session) noexcept {
     const auto initial_report = [](bool enabled) {
         return FeatureReport{
             enabled ? FeatureState::unsupported : FeatureState::disabled,
-            enabled ? "DL-R1 identity or required sites unavailable" : "disabled by configuration"};
+            enabled ? "GTA layout, DL-R1 profile or required sites unavailable" : "disabled by configuration"};
     };
     session.report = {
         initial_report(options.enabled && options.chat), initial_report(options.enabled && options.input), initial_report(options.enabled && options.labels)};
@@ -1473,8 +1506,8 @@ bool install(Session& session) noexcept {
             Logger::write_code(Logger::Level::warning, "Client", "GetModuleHandleExW(samp.dll), addon inactive", error_code);
             return false;
         }
-        if (!is_verified_dl_client(reference.module)) {
-            Logger::write(Logger::Level::warning, "Client", "Profile or live code not verified, Unicode remains native.");
+        if (!is_compatible_game(GetModuleHandleW(nullptr)) || !is_compatible_dl_client(reference.module)) {
+            Logger::write(Logger::Level::warning, "Client", "Host layout, profile or live code is incompatible, Unicode remains native.");
             return false;
         }
 
@@ -1491,8 +1524,8 @@ bool install(Session& session) noexcept {
             const auto game = GetModuleHandleW(nullptr);
             void* peek = nullptr;
             void* dispatch = nullptr;
-            candidate->features.input = matches_live_bytes(game, 0x348a57, ByteArray<6>{0xff, 0x15, 0xbc, 0x82, 0x85, 0x00}) &&
-                matches_live_bytes(game, 0x348a7c, ByteArray<6>{0xff, 0x15, 0xc0, 0x82, 0x85, 0x00}) && read_native_field(game, 0x4582bc, peek) &&
+            candidate->features.input = matches_live_bytes(game, 0x348a57, ByteArray<6>{0xff, 0x15, 0xbc, 0x82, 0x85, 0x00}, "gta_sa.exe") &&
+                matches_live_bytes(game, 0x348a7c, ByteArray<6>{0xff, 0x15, 0xc0, 0x82, 0x85, 0x00}, "gta_sa.exe") && read_native_field(game, 0x4582bc, peek) &&
                 peek == reinterpret_cast<void*>(&PeekMessageA) && read_native_field(game, 0x4582c0, dispatch) &&
                 dispatch == reinterpret_cast<void*>(&DispatchMessageA);
             // The callback's absolute netgame operand is relocated with samp.dll.
@@ -1570,6 +1603,12 @@ bool install(Session& session) noexcept {
 
 #if defined(SAVI_BUILD_TESTS)
 namespace SAVi::Fixtures {
+bool compatible_dl_client_for_fixture(HMODULE module) noexcept {
+    return Client::is_compatible_dl_client(module);
+}
+bool game_layout_for_fixture(UPtr loaded_base, const IMAGE_NT_HEADERS32& nt) noexcept {
+    return Client::game_layout_matches(loaded_base, nt);
+}
 Client::Session* exchange_input_session(Client::Session* session) noexcept {
     auto* previous = Client::active_session;
     Client::active_session = session;
