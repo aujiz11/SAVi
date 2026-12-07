@@ -322,6 +322,7 @@ struct Session {
     } features;
     InstallReport report;
     UPtr module_base = 0;
+    UPtr extension_base = 0;
     std::atomic_bool hooks_are_active{false};
     bool published = false;
     bool long_messages = false;

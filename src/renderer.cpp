@@ -12,6 +12,23 @@ namespace SAVi::Unicode {
 namespace {
 using Microsoft::WRL::ComPtr;
 
+bool same_device_identity(IDirect3DDevice9* left, IDirect3DDevice9* right) noexcept {
+    if (!left || !right) {
+        return false;
+    }
+    if (left == right) {
+        return true;
+    }
+    ComPtr<IUnknown> left_identity, right_identity;
+    if (FAILED(left->QueryInterface(IID_PPV_ARGS(left_identity.GetAddressOf()))) || !left_identity) {
+        return false;
+    }
+    if (FAILED(right->QueryInterface(IID_PPV_ARGS(right_identity.GetAddressOf()))) || !right_identity) {
+        return false;
+    }
+    return left_identity.Get() == right_identity.Get();
+}
+
 bool renderer_call_succeeded(HRESULT result, const char* operation, Logger::OnceNotice& failure_notice) noexcept {
     if (FAILED(result)) {
         failure_notice.write_code(Logger::Level::error, "Renderer", operation, static_cast<U32>(result));
@@ -407,9 +424,14 @@ Renderer::UploadedText Renderer::upload(const StyledText& text, const TextStyle&
         return {};
     }
     if (d3d_device_.Get() != device) {
-        invalidate_device();
-        d3d_device_ = device;
-        Logger::write(Logger::Level::info, "Renderer", "Native D3D9 device bound, textures upload lazily.");
+        if (same_device_identity(d3d_device_.Get(), device)) {
+            static Logger::OnceNotice alias_notice;
+            alias_notice.write(Logger::Level::info, "Renderer", "D3D9 interface aliases share canonical IUnknown; GPU textures retained.");
+        } else {
+            invalidate_device();
+            d3d_device_ = device;
+            Logger::write(Logger::Level::info, "Renderer", "Native D3D9 device bound, textures upload lazily.");
+        }
     }
 
     auto prepared = prepare(text, style);

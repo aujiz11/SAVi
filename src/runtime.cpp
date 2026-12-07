@@ -18,7 +18,7 @@ namespace {
 
 std::atomic_flag initialization_started = ATOMIC_FLAG_INIT;
 
-struct AddonRuntime {
+struct PluginRuntime {
     const Config::Options options;
     Client::Session session;
     Unicode::RenderContext rendering;
@@ -26,7 +26,7 @@ struct AddonRuntime {
     UnicodeInput::Feature input;
     UnicodeLabels::Feature labels;
     UnicodeDialog::Feature dialog;
-    explicit AddonRuntime(Config::Options configured)
+    explicit PluginRuntime(Config::Options configured)
         : options(std::move(configured)), session(options), chat(session, rendering, options.locale),
           input(session, session.input_binding, rendering, options.locale), labels(session, rendering, options.locale),
           dialog(session, rendering, options.locale) {
@@ -98,7 +98,7 @@ void initialize(HINSTANCE module) noexcept {
     try {
         auto options = Config::read_options(module);
         Config::log_configuration(options);
-        auto candidate = std::make_unique<AddonRuntime>(std::move(options));
+        auto candidate = std::make_unique<PluginRuntime>(std::move(options));
         const bool unicode_is_active = Client::install(candidate->session);
         log_feature("UnicodeChat", candidate->session.report.chat);
         log_feature("UnicodeInput", candidate->session.report.input);
@@ -109,7 +109,7 @@ void initialize(HINSTANCE module) noexcept {
             candidate.release();
         }
         SAVi::Logger::write(
-            SAVi::Logger::Level::info, "Bootstrap", unicode_is_active ? "Unicode addon activated." : "Unicode addon inactive, native paths retained.");
+            SAVi::Logger::Level::info, "Bootstrap", unicode_is_active ? "Unicode plugin activated." : "Unicode plugin inactive, native paths retained.");
         SAVi::Logger::write(SAVi::Logger::Level::info, "Bootstrap", "Initialization finished.");
     } catch (...) {
         SAVi::Logger::write(SAVi::Logger::Level::error, "Bootstrap", "Initialization unavailable, original paths retained.");

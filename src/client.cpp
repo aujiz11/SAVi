@@ -840,6 +840,29 @@ struct InputChainProbe {
 static thread_local InputChainProbe* active_input_probe = nullptr;
 static constexpr WPARAM input_probe_marker = 0x53415649;
 static HMODULE pinned_audio_module = nullptr;
+static HMODULE pinned_extension_module = nullptr;
+inline constexpr char verified_extension_hash[] = "be83a78ee0ccacd6cda1568970aec4b56660cbd40536cc76731def522b4e7c4d";
+inline constexpr UPtr extension_window_proc_rva = 0x3d660;
+inline constexpr UPtr extension_previous_proc_rva = 0xc6ffc;
+
+static bool extension_window_sites_match(HMODULE module) noexcept {
+    const auto base = reinterpret_cast<UPtr>(module);
+    ByteArray<15> entry{0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf0, 0x8b, 0x0d, 0, 0, 0, 0, 0x83, 0xec, 0x38};
+    const UPtr state = base + 0xbac80;
+    std::memcpy(entry.data() + 8, &state, sizeof(state));
+
+    ByteArray<23> forwarding{0xff, 0x75, 0x08, 0xff, 0x35, 0, 0, 0, 0, 0xff, 0x15, 0, 0, 0, 0, 0x5f, 0x5e, 0x8b, 0xe5, 0x5d, 0xc2, 0x10, 0};
+   
+    const UPtr previous = base + extension_previous_proc_rva;
+    const UPtr dispatch_slot = base + 0x97228;
+    std::memcpy(forwarding.data() + 5, &previous, sizeof(previous));
+    std::memcpy(forwarding.data() + 11, &dispatch_slot, sizeof(dispatch_slot));
+
+    // Keep Win32 call-procedure cookies opaque; only CallWindowProc may use them
+    decltype(&CallWindowProcA) actual = nullptr;
+    return matches_live_bytes(module, extension_window_proc_rva, entry) && matches_live_bytes(module, 0x3ead1, forwarding) &&
+        read_native_field(module, 0x97228, actual) && actual == &CallWindowProcA;
+}
 
 static LRESULT CALLBACK native_input_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept {
     if (active_input_probe && active_input_probe->window == window && message == WM_NULL && wparam == input_probe_marker && lparam == 0) {
@@ -880,10 +903,44 @@ static bool audio_sites_match(HMODULE module) noexcept {
         matches_live_bytes(module, 0x6b6b3, ByteArray<6>{0xe8, 0xa2, 0xfa, 0x64, 0, 0xc3}) && matches_live_bytes(module, 0x6b6d2, ByteArray<3>{0xc2, 0x10, 0});
 }
 
-static bool audio_chain_unchanged(const WindowBinding& binding) noexcept {
+static bool input_chain_unchanged(const WindowBinding& binding) noexcept {
     WNDPROC current = nullptr;
-    return binding.chain_module == pinned_audio_module && binding.downstream && read_native_field(binding.chain_module, audio_previous_proc_rva, current) &&
-        current == binding.downstream;
+    if (!binding.chain_module || !binding.downstream) {
+        return false;
+    }
+    const bool extension = binding.chain_module == pinned_extension_module;
+    if (!extension && binding.chain_module != pinned_audio_module) {
+        return false;
+    }
+    const auto slot = extension ? extension_previous_proc_rva : audio_previous_proc_rva;
+    return read_native_field(binding.chain_module, slot, current) && current == binding.downstream;
+}
+
+static bool verify_extension_chain(HWND window, WNDPROC predecessor, HMODULE& module, WNDPROC& downstream) noexcept {
+    ModuleReference reference;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(predecessor), &reference.module) ||
+        reinterpret_cast<UPtr>(predecessor) != reinterpret_cast<UPtr>(reference.module) + extension_window_proc_rva) {
+        return false;
+    }
+
+    if (reference.module != pinned_extension_module && !file_hash_matches(reference.module, verified_extension_hash)) {
+        return false;
+    }
+    if (!extension_window_sites_match(reference.module) || !read_native_field(reference.module, extension_previous_proc_rva, downstream) || !downstream ||
+        downstream == predecessor || downstream == &input_window_proc || !probe_input_chain(window, predecessor)) {
+        return false;
+    }
+    WNDPROC after = nullptr;
+    if (!read_native_field(reference.module, extension_previous_proc_rva, after) || after != downstream) {
+        return false;
+    }
+    HMODULE pinned = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(predecessor), &pinned)) {
+        return false;
+    }
+    pinned_extension_module = pinned;
+    module = pinned;
+    return true;
 }
 
 static bool verify_audio_chain(HWND window, WNDPROC predecessor, HMODULE& module, WNDPROC& downstream) noexcept {
@@ -938,7 +995,7 @@ static LRESULT WINAPI input_dispatch_message(const MSG* message) noexcept {
 static LRESULT CALLBACK input_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) noexcept {
     auto& session = *active_session;
     auto& binding = session.window_binding;
-    const bool changed_chain = binding.chain_module && !audio_chain_unchanged(binding);
+    const bool changed_chain = binding.chain_module && !input_chain_unchanged(binding);
     const auto previous = changed_chain ? binding.downstream : binding.previous;
     if (changed_chain && session.dialog && message != WM_NCDESTROY) {
         session.dialog->chain_error();
@@ -981,7 +1038,7 @@ static LRESULT CALLBACK input_window_proc(HWND window, UINT message, WPARAM wpar
 }
 bool owns_input_window(const WindowBinding& binding) noexcept {
     return binding.window && reinterpret_cast<WNDPROC>(GetWindowLongPtrW(binding.window, GWLP_WNDPROC)) == &input_window_proc &&
-        (!binding.chain_module || audio_chain_unchanged(binding));
+        (!binding.chain_module || input_chain_unchanged(binding));
 }
 bool input_enabled(void* owner) noexcept {
     BOOL enabled = FALSE;
@@ -1023,6 +1080,10 @@ InputAttachResult attach_input_window(Session& session, InputBinding& input) noe
     return attach_window(session, device);
 }
 
+static WNDPROC read_window_predecessor(HWND window) noexcept {
+    return reinterpret_cast<WNDPROC>(IsWindowUnicode(window) ? GetWindowLongPtrW(window, GWLP_WNDPROC) : GetWindowLongPtrA(window, GWLP_WNDPROC));
+}
+
 InputAttachResult attach_window(Session& session, IDirect3DDevice9* device) noexcept {
     if (!device) {
         return {};
@@ -1042,11 +1103,11 @@ InputAttachResult attach_window(Session& session, IDirect3DDevice9* device) noex
         return attachment;
     }
 
-    const auto predecessor = reinterpret_cast<WNDPROC>(GetWindowLongPtrW(window, GWLP_WNDPROC));
+    const auto predecessor = read_window_predecessor(window);
     HMODULE module = nullptr;
     WNDPROC downstream = nullptr;
 
-    if (!verify_audio_chain(window, predecessor, module, downstream)) {
+    if (!verify_extension_chain(window, predecessor, module, downstream) && !verify_audio_chain(window, predecessor, module, downstream)) {
         return {InputAttachState::unverified_chain};
     }
 
@@ -1055,7 +1116,11 @@ InputAttachResult attach_window(Session& session, IDirect3DDevice9* device) noex
     if (attachment.ready()) {
         input.chain_module = module;
         input.downstream = downstream;
-        Logger::write(Logger::Level::info, "Input", "Verified audio.dll predecessor, live forwarding reaches the identified DL-R1 window procedure.");
+        Logger::write(
+            Logger::Level::info,
+            "Input",
+            module == pinned_extension_module ? "Verified client extension (1.0.0.136) predecessor; live forwarding reaches DL-R1 once." :
+                                                "Verified audio.dll predecessor, live forwarding reaches the identified DL-R1 window procedure.");
     }
     return attachment;
 }
@@ -1927,20 +1992,146 @@ bool copy_label_text(const char* text, std::array<char, label_byte_limit + 1>& s
 }
 using NativeLabelDraw = void(__thiscall*)(SAMP::CFonts*, ID3DXSprite*, const char*, RECT, int, DWORD, BOOL);
 static NativeLabelDraw original_label_draw = nullptr;
+
+using ExtensionLabelProject = void(__thiscall*)(void*, const void*, const char*, DWORD, BOOL, int);
+using ExtensionLabelFont = int(__thiscall*)(void*, void*, const char*, int, RECT*, DWORD, DWORD, int, int);
+static ExtensionLabelProject original_extension_label_project = nullptr;
+static ExtensionLabelFont original_extension_label_font = nullptr;
+struct ExtensionLabelBatch {
+    void* sprite = nullptr;
+    BOOL shadow = FALSE;
+};
+static thread_local const ExtensionLabelBatch* extension_label_batch = nullptr;
+
+static void __fastcall extension_label_project_hook(
+    void* renderer, void*, const void* position, const char* text, DWORD color, BOOL shadow, int placement) noexcept {
+    ExtensionLabelBatch batch;
+    batch.shadow = shadow;
+    read_native_field(renderer, 0xc, batch.sprite);
+    const auto previous = extension_label_batch;
+    Common::ScopeExit restore([previous]() noexcept {
+        extension_label_batch = previous;
+    });
+    extension_label_batch = &batch;
+    original_extension_label_project(renderer, position, text, color, shadow, placement);
+}
+
+static int __fastcall extension_label_font_hook(
+    void* font, void*, void* unused, const char* text, int count, RECT* rect, DWORD flags, DWORD color, int a, int b) noexcept {
+    auto& session = *active_session;
+    void* sprite = nullptr;
+    void* fonts = nullptr;
+    const auto caller = reinterpret_cast<UPtr>(_ReturnAddress());
+    if (session.hooks_are_active.load(std::memory_order_acquire) && session.features.labels && session.extension_base && session.labels &&
+        extension_label_batch && extension_label_batch->sprite && rect && flags == 0x101 && caller == session.extension_base + 0x44853 &&
+        read_native_field(font, 0x1144, sprite) && sprite == extension_label_batch->sprite &&
+        read_native_field(reinterpret_cast<void*>(session.module_base), 0x2aca2c, fonts) &&
+        session.labels->draw({fonts, sprite, text, *rect, color, extension_label_batch->shadow})) {
+        return 0;
+    }
+    return original_extension_label_font(font, unused, text, count, rect, flags, color, a, b);
+}
+
+static bool extension_label_sites_match(HMODULE module) noexcept {
+    return matches_live_bytes(module, 0x44700, ByteArray<12>{0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8, 0x83, 0xec, 0x1c, 0x8d, 0x14, 0x24}) &&
+        matches_live_bytes(module, 0x231b0, ByteArray<9>{0x55, 0x8b, 0xec, 0x81, 0xec, 0x84, 0x01, 0, 0}) &&
+        matches_live_bytes(module, 0x4484e, ByteArray<5>{0xe8, 0x5d, 0xe9, 0xfd, 0xff}) &&
+        matches_live_bytes(module, 0x445f0, ByteArray<14>{0x8b, 0x43, 0x0c, 0x83, 0xc4, 0x08, 0x8b, 0x08, 0x6a, 0x10, 0x50, 0xff, 0x51, 0x20}) &&
+        matches_live_bytes(module, 0x44682, ByteArray<9>{0x8b, 0x43, 0x0c, 0x50, 0x8b, 0x08, 0xff, 0x51, 0x2c});
+}
+
+static void register_extension_label_hooks(Session& session, HookSet& hooks) {
+    if (!session.features.labels) {
+        return;
+    }
+    ModuleReference reference;
+    if (!GetModuleHandleExW(0, L"samp.asi", &reference.module) || !file_hash_matches(reference.module, verified_extension_hash) ||
+        !extension_label_sites_match(reference.module)) {
+        return;
+    }
+    HMODULE pinned = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(reference.module), &pinned)) {
+        return;
+    }
+    const auto base = reinterpret_cast<UPtr>(pinned);
+    const Size start = hooks.count;
+    if (!hooks.create(
+            session,
+            {0,
+                reinterpret_cast<void*>(&extension_label_project_hook),
+                reinterpret_cast<void**>(&original_extension_label_project),
+                reinterpret_cast<void*>(base + 0x44700)}) ||
+        !hooks.create(
+            session,
+            {0,
+                reinterpret_cast<void*>(&extension_label_font_hook),
+                reinterpret_cast<void**>(&original_extension_label_font),
+                reinterpret_cast<void*>(base + 0x231b0)})) {
+        hooks.rollback(session, start);
+        Logger::write(Logger::Level::warning, "Labels", "Client extension label hooks unavailable; original drawing retained.");
+        return;
+    }
+    pinned_extension_module = pinned;
+    session.extension_base = base;
+    Logger::write(Logger::Level::info, "Labels", "Verified client extension (1.0.0.136) projected label hooks prepared.");
+}
+static bool draw_owned_dialog_text(void* fonts, void* sprite, const char* text, RECT rect, int flags, DWORD color, BOOL shadow) noexcept {
+    if (!dialog_is_scoped() || !dialog_dispatch->drawing) {
+        return false;
+    }
+    void* font = nullptr;
+    int height = 0;
+    if (!read_native_field(fonts, 4, font)) {
+        return false;
+    }
+    DialogTextDraw draw{font, sprite, text, -1, rect, static_cast<DWORD>(flags), color, shadow != FALSE, (flags & DT_EXPANDTABS) != 0};
+    return active_session->dialog->text(draw, height);
+}
+static NativeLabelDraw original_extension_dialog_body = nullptr;
+static void __fastcall extension_dialog_body_hook(
+    SAMP::CFonts* fonts, void*, ID3DXSprite* sprite, const char* text, RECT rect, int flags, DWORD color, BOOL shadow) noexcept {
+    if (!draw_owned_dialog_text(fonts, sprite, text, rect, flags, color, shadow)) {
+        original_extension_dialog_body(fonts, sprite, text, rect, flags, color, shadow);
+    }
+}
+static bool extension_dialog_sites_match(HMODULE module) noexcept {
+    ByteArray<12> entry{0x55, 0x8b, 0xec, 0x6a, 0xff, 0x68, 0, 0, 0, 0, 0x64, 0xa1};
+    const auto handler = reinterpret_cast<UPtr>(module) + 0x92a2e;
+    std::memcpy(entry.data() + 6, &handler, sizeof(handler));
+    return matches_live_bytes(module, 0x334f0, entry);
+}
+static void register_extension_dialog_hooks(Session& session, HookSet& hooks) {
+    if (!session.features.dialog) {
+        return;
+    }
+    ModuleReference reference;
+    if (!GetModuleHandleExW(0, L"samp.asi", &reference.module) || !file_hash_matches(reference.module, verified_extension_hash) ||
+        !extension_dialog_sites_match(reference.module)) {
+        return;
+    }
+    HMODULE pinned = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(reference.module), &pinned)) {
+        return;
+    }
+    const auto address = reinterpret_cast<UPtr>(pinned) + 0x334f0;
+    if (hooks.create(
+            session,
+            {0,
+                reinterpret_cast<void*>(&extension_dialog_body_hook),
+                reinterpret_cast<void**>(&original_extension_dialog_body),
+                reinterpret_cast<void*>(address)})) {
+        pinned_extension_module = pinned;
+        Logger::write(Logger::Level::info, "Dialog", "Verified client extension (1.0.0.136) body hook prepared.");
+    } else {
+        Logger::write(Logger::Level::warning, "Dialog", "Client extension body hook unavailable; original drawing retained.");
+    }
+}
 static void __fastcall label_draw_hook(
     SAMP::CFonts* fonts, void*, ID3DXSprite* sprite, const char* text, RECT rect, int flags, DWORD color, BOOL shadow) noexcept {
     auto& session = *active_session;
     const auto caller = reinterpret_cast<UPtr>(_ReturnAddress());
-    if (dialog_is_scoped() && dialog_dispatch->drawing) {
-        void* font = nullptr;
-        int height = 0;
-        DialogTextDraw draw{nullptr, sprite, text, -1, rect, static_cast<DWORD>(flags), color, shadow != FALSE, (flags & DT_EXPANDTABS) != 0};
-        if (read_native_field(fonts, 4, font)) {
-            draw.font = font;
-            if (session.dialog->text(draw, height)) {
-                return;
-            }
-        }
+    if (draw_owned_dialog_text(fonts, sprite, text, rect, flags, color, shadow)) {
+        return;
     }
     if (session.hooks_are_active.load(std::memory_order_acquire) && session.features.labels && sprite && flags == 0x101 &&
         caller == session.module_base + label_font_return_rva && session.labels && session.labels->draw({fonts, sprite, text, rect, color, shadow})) {
@@ -2025,10 +2216,12 @@ bool register_native_hooks(Session& session, HookSet& hooks) {
         return false;
     }
     register_label_hooks(session, hooks);
+    register_extension_label_hooks(session, hooks);
     register_chat_hooks(session, hooks);
     register_window_hooks(session, hooks);
     register_input_hooks(session, hooks);
     register_dialog_hooks(session, hooks);
+    register_extension_dialog_hooks(session, hooks);
     return true;
 }
 bool activate_native_hooks(Session& candidate, HMODULE client_module, const HookSet& hooks) {
@@ -2091,7 +2284,7 @@ bool install(Session& session) noexcept {
         ModuleReference reference;
         if (!GetModuleHandleExW(0, L"samp.dll", &reference.module)) {
             const DWORD error_code = GetLastError();
-            Logger::write_code(Logger::Level::warning, "Client", "GetModuleHandleExW(samp.dll), addon inactive", error_code);
+            Logger::write_code(Logger::Level::warning, "Client", "GetModuleHandleExW(samp.dll), plugin inactive", error_code);
             return false;
         }
         if (!is_compatible_game(GetModuleHandleW(nullptr)) || !is_compatible_dl_client(reference.module)) {
