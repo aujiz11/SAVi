@@ -3,10 +3,12 @@
 #include "common/types.hpp"
 #include "config.hpp"
 #include "renderer.hpp"
+
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <string_view>
+
 #include <imm.h>
 
 namespace SAVi::UnicodeChat {
@@ -26,7 +28,10 @@ class Feature;
 }
 
 namespace SAVi::Client {
+
 struct Session;
+
+// Client status and installation
 enum class ObservationState {
     not_loaded,
     unknown,
@@ -61,7 +66,8 @@ Observation observe_loaded_client() noexcept;
 
 bool install(Session& session) noexcept;
 
-// Chat Window
+// Chat history and drawing
+
 inline constexpr Size native_chat_row_limit = 100;
 inline constexpr Size chat_text_byte_limit = 144;
 inline constexpr Size chat_capture_byte_limit = 255;
@@ -72,6 +78,7 @@ inline constexpr Size native_split_space_tolerance = 12;
 // Lossless owned object representation, including native reserved anchor bytes
 struct ChatRow {
     std::array<std::byte, 0xfc> storage{};
+
     int type() const noexcept;
     DWORD text_color() const noexcept;
     DWORD prefix_color() const noexcept;
@@ -81,11 +88,6 @@ struct ChatRow {
 };
 
 using ChatSnapshot = std::array<ChatRow, native_chat_row_limit>;
-bool chat_rows_match(const ChatRow& left, const ChatRow& right) noexcept;
-bool chat_history_matches(const ChatSnapshot& left, const ChatSnapshot& right) noexcept;
-bool view_chat_row_text(const ChatRow& row, std::string_view& result) noexcept;
-bool view_chat_prefix(const ChatRow& row, std::string_view& result) noexcept;
-
 struct ChatInsertion {
     void* owner;
     int entry_type;
@@ -111,6 +113,11 @@ enum class DrawResult {
     suppress_native_draw
 };
 
+bool chat_rows_match(const ChatRow& left, const ChatRow& right) noexcept;
+bool chat_history_matches(const ChatSnapshot& left, const ChatSnapshot& right) noexcept;
+bool view_chat_row_text(const ChatRow& row, std::string_view& result) noexcept;
+bool view_chat_prefix(const ChatRow& row, std::string_view& result) noexcept;
+
 bool read_chat_history(void* owner, ChatSnapshot& snapshot) noexcept;
 bool read_chat_viewport(void* owner, ChatViewport& viewport) noexcept;
 bool read_chat_text_style(const Session& session, void* fonts, int mode, const std::wstring& locale, Unicode::TextStyle& style);
@@ -122,7 +129,8 @@ bool measure_chat_prefix(const ChatViewport& viewport, const ChatRow& row, int& 
 void draw_native_chat_row(void* owner, const ChatViewport& viewport, const ChatRow& row, const std::string& timestamp, int prefix_width, RECT rect);
 void write_chat_bottom(void* owner, LONG bottom) noexcept;
 
-// Chat Input
+// Window ownership and chat input
+
 struct WindowBinding {
     HWND window = nullptr;
     WNDPROC previous = nullptr;
@@ -154,6 +162,7 @@ enum class InputAttachState {
 struct InputAttachResult {
     InputAttachState state = InputAttachState::unavailable;
     DWORD error = ERROR_SUCCESS;
+
     bool ready() const noexcept;
     const char* reason() const noexcept;
 };
@@ -165,26 +174,10 @@ struct InputRenderContext {
     std::array<DWORD, 4> colors{};
 };
 
-bool input_enabled(void* owner) noexcept;
-bool read_input_edit(void* owner, void*& edit) noexcept;
-bool owns_input_window(const WindowBinding& binding) noexcept;
-InputAttachResult attach_input_window(Session& session, InputBinding& binding) noexcept;
-InputAttachResult attach_window(Session& session, IDirect3DDevice9* device) noexcept;
-InputAttachResult attach_input_window(WindowBinding& binding, HWND window, WNDPROC expected) noexcept;
-bool rollback_input_window(WindowBinding& binding) noexcept;
 enum class TextInputOwner {
     chat,
     dialog
 };
-HHOOK start_keyboard_observer(Session& session, TextInputOwner owner) noexcept;
-void stop_keyboard_observer(Session& session, TextInputOwner owner) noexcept;
-bool copy_clipboard_text(const wchar_t* value, SIZE_T capacity_bytes, Size unit_limit, std::wstring& text);
-bool read_clipboard_text(HWND window, Size unit_limit, std::wstring& text);
-bool write_clipboard_text(HWND window, std::wstring_view text);
-bool read_ime_string(HIMC context, DWORD kind, std::wstring& text);
-bool project_input(const Session& session, InputBinding& binding, const std::wstring& text, Size caret, Size anchor) noexcept;
-void close_input(void* owner);
-void scroll_chat_to_bottom();
 
 enum class InputRoute {
     local_command,
@@ -198,10 +191,6 @@ struct InputSubmission {
     std::string parameters;
 };
 
-const char* prepare_submission(const Session& session, void* owner, const std::string& bytes, InputSubmission& submission);
-void dispatch_submission(void* owner, const std::string& bytes, const InputSubmission& submission);
-bool read_input_render_context(const Session& session, void* edit, const std::wstring& locale, InputRenderContext& context);
-
 enum class InputFrameResult {
     unavailable,
     failed,
@@ -214,6 +203,7 @@ class InputFrame {
     ~InputFrame() noexcept;
     InputFrame(const InputFrame&) = delete;
     InputFrame& operator=(const InputFrame&) = delete;
+
     InputFrameResult draw(IDirect3DDevice9* device, float elapsed);
 
     private:
@@ -223,7 +213,34 @@ class InputFrame {
     void* target_ = nullptr;
 };
 
+bool owns_input_window(const WindowBinding& binding) noexcept;
+InputAttachResult attach_input_window(Session& session, InputBinding& binding) noexcept;
+InputAttachResult attach_window(Session& session, IDirect3DDevice9* device) noexcept;
+InputAttachResult attach_input_window(WindowBinding& binding, HWND window, WNDPROC expected) noexcept;
+bool rollback_input_window(WindowBinding& binding) noexcept;
+
+HHOOK start_keyboard_observer(Session& session, TextInputOwner owner) noexcept;
+void stop_keyboard_observer(Session& session, TextInputOwner owner) noexcept;
+
+bool copy_clipboard_text(const wchar_t* value, SIZE_T capacity_bytes, Size unit_limit, std::wstring& text);
+bool read_clipboard_text(HWND window, Size unit_limit, std::wstring& text);
+bool write_clipboard_text(HWND window, std::wstring_view text);
+bool read_ime_string(HIMC context, DWORD kind, std::wstring& text);
+
+bool input_enabled(void* owner) noexcept;
+bool read_input_edit(void* owner, void*& edit) noexcept;
+
+bool project_input(const Session& session, InputBinding& binding, const std::wstring& text, Size caret, Size anchor) noexcept;
+void close_input(void* owner);
+void scroll_chat_to_bottom();
+
+const char* prepare_submission(const Session& session, void* owner, const std::string& bytes, InputSubmission& submission);
+void dispatch_submission(void* owner, const std::string& bytes, const InputSubmission& submission);
+bool read_input_render_context(const Session& session, void* edit, const std::wstring& locale, InputRenderContext& context);
+
 bool input_sprite_matches(void* sprite, IDirect3DDevice9* device);
+
+// Dialog capture, layout and replies
 
 struct DialogRequest {
     void* owner = nullptr;
@@ -292,7 +309,8 @@ bool synchronize_dialog_rows(
     const Session& session, const DialogView& view, const std::vector<std::vector<std::string>>& rows, const std::vector<std::string>& headers) noexcept;
 void close_dialog(void* owner, char button);
 
-// 3D Labels
+// Projected labels
+
 inline constexpr Size label_byte_limit = 2047;
 struct LabelDraw {
     void* fonts;
@@ -307,30 +325,38 @@ bool copy_label_text(const char* text, std::array<char, label_byte_limit + 1>& s
 bool read_label_style(const Session& session, void* fonts, BOOL shadow, const std::wstring& locale, Unicode::TextStyle& style);
 
 // Native sprite submission
+
 bool read_screen_sprite_device(void* sprite, Microsoft::WRL::ComPtr<IDirect3DDevice9>& device) noexcept;
 HRESULT draw_sprite(void* sprite, IDirect3DTexture9* texture, float x, float y);
 HRESULT flush_sprite(void* sprite);
 
+// Session state and feature bindings
+
 struct Session {
     explicit Session(const Config::Options& requested) noexcept : options(requested) {}
+
     const Config::Options& options;
+
     struct Capabilities {
         bool chat = false;
         bool input = false;
         bool labels = false;
         bool dialog = false;
     } features;
+
     InstallReport report;
     UPtr module_base = 0;
     UPtr extension_base = 0;
     std::atomic_bool hooks_are_active{false};
     bool published = false;
     bool long_messages = false;
+
     UnicodeChat::Feature* chat = nullptr;
     UnicodeInput::Feature* input = nullptr;
     UnicodeLabels::Feature* labels = nullptr;
     UnicodeDialog::Feature* dialog = nullptr;
     Unicode::RenderContext* rendering = nullptr;
+
     WindowBinding window_binding;
     InputBinding input_binding;
 };
