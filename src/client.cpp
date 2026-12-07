@@ -414,7 +414,7 @@ bool chat_sites_match(HMODULE module) noexcept {
 }
 
 bool game_layout_matches(UPtr loaded_base, const IMAGE_NT_HEADERS32& nt) noexcept {
-    // Native operands and the GTA message-loop sites require this fixed layout.
+    // Native operands and the GTA message-loop sites require this fixed layout
     constexpr UPtr game_image_base = 0x400000;
     return loaded_base == game_image_base && nt.OptionalHeader.ImageBase == game_image_base &&
         nt.OptionalHeader.SizeOfImage >= gta_screen_width_rva + sizeof(int);
@@ -642,7 +642,6 @@ bool read_chat_text_style(const Session& session, void* fonts, int chat_mode, co
     style.font_size = static_cast<float>(em_height_px);
     style.font_weight = font_description.weight;
     style.italic = font_description.italic != FALSE;
-    style.max_width = 505;
     style.max_height = 2048;
     style.line_height = static_cast<float>(font_metrics.tmHeight + 1);
     style.baseline = static_cast<float>(font_metrics.tmAscent);

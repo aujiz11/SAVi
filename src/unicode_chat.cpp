@@ -7,6 +7,20 @@
 
 namespace SAVi::UnicodeChat {
 using namespace Client;
+static constexpr LONG chat_left_px = 45;
+static constexpr DWORD chat_side_margins_px = 90;
+
+bool configure_chat_layout(const D3DVIEWPORT9& viewport, Unicode::TextStyle& style) noexcept {
+    if (viewport.X != 0 || viewport.Y != 0 || viewport.Width <= chat_side_margins_px || viewport.Height == 0) {
+        return false;
+    }
+
+    // Leave room for shadow and rounding within the renderer's 4096 px raster bound
+    constexpr DWORD max_layout_width_px = 4076;
+    style.max_width = static_cast<float>(std::min(viewport.Width - chat_side_margins_px, max_layout_width_px));
+    return true;
+}
+
 static void reset_chat_history(ChatHistory& history, void* native_owner, const Client::ChatSnapshot& native_snapshot) {
     history.native_owner = native_owner;
     history.native_snapshot = native_snapshot;
@@ -362,14 +376,14 @@ Client::DrawResult Feature::submit_visible_chat_rows(void* native_chat, const Ch
     for (Size visible_index = 0; visible_index < prepared_rows.size(); ++visible_index) {
         auto& prepared_row = prepared_rows[visible_index];
         const LONG row_top_px = 10 + static_cast<LONG>(visible_index) * (viewport.line_height_px + 1);
-        RECT row_rect{45, row_top_px, 550, visible_index == 0 ? 110 : row_top_px + viewport.line_height_px + 1};
+        RECT row_rect{chat_left_px, row_top_px, 550, visible_index == 0 ? 110 : row_top_px + viewport.line_height_px + 1};
         
         if (prepared_row.uploaded_text.texture) 
         {
             const HRESULT submitted = Client::draw_sprite(
                 viewport.sprite,
                 prepared_row.uploaded_text.texture,
-                45.0f + prepared_row.uploaded_text.prepared->origin_x,
+                static_cast<float>(chat_left_px) + prepared_row.uploaded_text.prepared->origin_x,
                 static_cast<float>(row_top_px) + prepared_row.uploaded_text.prepared->origin_y);
             
             if (FAILED(submitted)) 
@@ -457,6 +471,21 @@ Client::DrawResult Feature::try_render_unicode_chat(void* native_chat) {
         return Client::DrawResult::use_native_draw;
     }
 
+    Microsoft::WRL::ComPtr<IDirect3DDevice9> device;
+    if (!read_screen_sprite_device(viewport.sprite, device)) {
+        return Client::DrawResult::use_native_draw;
+    }
+    D3DVIEWPORT9 device_viewport{};
+    const HRESULT viewport_result = device->GetViewport(&device_viewport);
+    if (FAILED(viewport_result)) {
+        diagnostics_.chat_viewport.write_code(Logger::Level::warning, "Chat", "GetViewport, native chat retained", static_cast<U32>(viewport_result));
+        return Client::DrawResult::use_native_draw;
+    }
+    if (!configure_chat_layout(device_viewport, style)) {
+        diagnostics_.chat_viewport.write(Logger::Level::warning, "Chat", "Chat viewport is unavailable or shifted, native chat retained.");
+        return Client::DrawResult::use_native_draw;
+    }
+
     auto visual_rows = build_visual_chat_rows(viewport.timestamps_enabled != 0, style);
 
     if (visual_rows.size() != native_chat_row_limit) 
@@ -465,12 +494,6 @@ Client::DrawResult Feature::try_render_unicode_chat(void* native_chat) {
     }
     
     style.wrap = false;
-
-    Microsoft::WRL::ComPtr<IDirect3DDevice9> device;
-    if (!read_screen_sprite_device(viewport.sprite, device)) 
-    {
-        return Client::DrawResult::use_native_draw;
-    }
 
     std::vector<PreparedChatRow> prepared_rows;
     if (!prepare_visible_chat_rows(viewport, visual_rows, style, device.Get(), prepared_rows))

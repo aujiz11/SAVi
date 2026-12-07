@@ -489,10 +489,13 @@ std::shared_ptr<PreparedText> Renderer::rasterize(const StyledText& text, const 
     if (!renderer_call_succeeded(layout->GetMetrics(&metrics), "IDWriteTextLayout::GetMetrics", raster_notice_)) {
         return {};
     }
+
     if (!renderer_call_succeeded(layout->GetOverhangMetrics(&overhang), "IDWriteTextLayout::GetOverhangMetrics", raster_notice_)) {
         return {};
     }
-    if (metrics.height > style.max_height || metrics.widthIncludingTrailingWhitespace > style.max_width) {
+
+    const float visible_width = style.wrap ? metrics.width : metrics.widthIncludingTrailingWhitespace;
+    if (metrics.height > style.max_height || visible_width > style.max_width) {
         raster_notice_.write(Logger::Level::warning, "Renderer", "Text metrics exceed the configured layout bounds, raster skipped.");
         return {};
     }

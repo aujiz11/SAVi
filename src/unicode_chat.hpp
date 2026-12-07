@@ -6,6 +6,10 @@
 #include <optional>
 #include <vector>
 
+namespace SAVi::Fixtures {
+struct ChatAccess;
+}
+
 namespace SAVi::UnicodeChat {
 struct CapturedChatMessage {
     std::vector<Client::ChatRow> native_rows;
@@ -39,6 +43,9 @@ bool matches_native_chat_insertion(
     std::string_view text,
     std::string_view prefix);
 
+// Layout uses the native sprite's unshifted viewport and retains 45 px side margins
+bool configure_chat_layout(const D3DVIEWPORT9& viewport, Unicode::TextStyle& style) noexcept;
+
 class Feature {
     public:
     Feature(Client::Session& session, Unicode::RenderContext& rendering, const std::wstring& locale) noexcept
@@ -50,6 +57,8 @@ class Feature {
     bool long_message(void* owner, DWORD color, const char* text) noexcept;
 
     private:
+    friend struct SAVi::Fixtures::ChatAccess;
+
     struct ChatCapture {
         ChatInsertionMetadata insertion;
         Client::ChatSnapshot before{};
