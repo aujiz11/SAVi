@@ -49,4 +49,8 @@ void CDialog::Draw() {
     ((void(__thiscall*)(CDialog*))GetAddress(0x6F2D0))(this);
 }
 
+void CDialog::UpdateRects() {
+    ((void(__thiscall*)(CDialog*))GetAddress(0x6EF40))(this);
+}
+
 SAMP_END

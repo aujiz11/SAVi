@@ -39,6 +39,9 @@ class CDialog {
     int m_textSize[2];
     char m_szCaption[65];
     BOOL m_bServerside;
+    int m_nColumnCount;
+    char m_szColumnTitles[4][129];
+    int m_columnWidths[4];
 
     CDialog(IDirect3DDevice9* pDevice);
 
