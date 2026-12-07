@@ -101,6 +101,7 @@ class Feature {
     bool submission_failed_ = false;
     struct Diagnostics {
         Logger::OnceNotice invalid_chat, chat_draw, history_reset, chat_capture, chat_association, chat_viewport, chat_preparation, chat_exception;
+        Logger::OnceNotice chat_layout;
     } diagnostics_;
 };
 

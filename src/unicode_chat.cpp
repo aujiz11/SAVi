@@ -21,7 +21,22 @@ bool configure_chat_layout(const D3DVIEWPORT9& viewport, Unicode::TextStyle& sty
     return true;
 }
 
-static void reset_chat_history(ChatHistory& history, void* native_owner, const Client::ChatSnapshot& native_snapshot) {
+static void reset_chat_history(
+    ChatHistory& history, void* native_owner, const Client::ChatSnapshot& native_snapshot, Logger::OnceNotice& reset_notice) {
+    const auto unicode_message_count =
+        std::count_if(history.captured_messages.begin(), history.captured_messages.end(), [](const CapturedChatMessage& message) {
+            return message.logical_text.has_value();
+        });
+    if (unicode_message_count != 0) {
+        char diagnostic[192]{};
+        std::snprintf(
+            diagnostic,
+            sizeof(diagnostic),
+            "Native chat history changed, %zu owned Unicode message associations discarded.",
+            static_cast<Size>(unicode_message_count));
+        
+        reset_notice.write(Logger::Level::warning, "Chat", diagnostic);
+    }
     history.native_owner = native_owner;
     history.native_snapshot = native_snapshot;
     history.captured_messages.clear();
@@ -173,7 +188,7 @@ void Feature::add(const Client::ChatInsertion& insertion) noexcept {
         auto& history = history_;
         if (history.native_owner != native_chat || !chat_history_matches(history.native_snapshot, capture.before)) 
         {
-            reset_chat_history(history_, native_chat, capture.before);
+            reset_chat_history(history_, native_chat, capture.before, diagnostics_.history_reset);
         }
 
         if (!matches_native_chat_insertion(capture.before, native_after, capture.insertion, capture.text_bytes, capture.prefix_bytes)) 
@@ -183,7 +198,7 @@ void Feature::add(const Client::ChatInsertion& insertion) noexcept {
                 "Chat",
                 "Native insertion differs from the verified split/history contract, associations "
                 "reset.");
-            reset_chat_history(history_, native_chat, native_after);
+            reset_chat_history(history_, native_chat, native_after, diagnostics_.history_reset);
             return;
         }
 
@@ -272,12 +287,15 @@ std::deque<Feature::VisualChatRow> Feature::build_visual_chat_rows(bool timestam
             visual_rows.pop_front();
         }
     };
+    const auto append_native_message = [&](const CapturedChatMessage& message) {
+        for (const auto& row : message.native_rows) {
+            append_visual_row({row, {}});
+        }
+    };
     style.wrap = true;
     for (auto& message : history_.captured_messages) {
         if (!message.logical_text) {
-            for (const auto& row : message.native_rows) {
-                append_visual_row({row, {}});
-            }
+            append_native_message(message);
             continue;
         }
         if (message.cached_wrap_style == style && message.cached_timestamps_enabled == timestamps_enabled) {
@@ -288,11 +306,15 @@ std::deque<Feature::VisualChatRow> Feature::build_visual_chat_rows(bool timestam
         }
         const auto combined_text = compose_chat_message(message, timestamps_enabled);
         if (!combined_text) {
+            diagnostics_.chat_layout.write(Logger::Level::warning, "Chat", "Message prefix unavailable, complete native chat retained.");
             return {};
         }
         const auto prepared_layout = rendering_.renderer.prepare(*combined_text, style);
         if (!prepared_layout) {
-            return {};
+            diagnostics_.chat_layout.write(
+                Logger::Level::warning, "Chat", "Message layout unavailable, only this message uses native rows, Unicode history retained.");
+            append_native_message(message);
+            continue;
         }
         message.cached_wrap_style.reset();
         message.wrapped_lines.clear();
@@ -439,8 +461,7 @@ Client::DrawResult Feature::try_render_unicode_chat(void* native_chat) {
     
     if (history_.native_owner != native_chat || !chat_history_matches(history_.native_snapshot, native_snapshot)) 
     {
-        reset_chat_history(history_, native_chat, native_snapshot);
-        diagnostics_.history_reset.write(Logger::Level::info, "Chat", "Chat history generation changed, old associations discarded.");
+        reset_chat_history(history_, native_chat, native_snapshot, diagnostics_.history_reset);
         return Client::DrawResult::use_native_draw;
     }
     

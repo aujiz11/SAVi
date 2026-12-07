@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdio>
 #include <utility>
 
 namespace SAVi::Unicode {
@@ -496,7 +497,19 @@ std::shared_ptr<PreparedText> Renderer::rasterize(const StyledText& text, const 
 
     const float visible_width = style.wrap ? metrics.width : metrics.widthIncludingTrailingWhitespace;
     if (metrics.height > style.max_height || visible_width > style.max_width) {
-        raster_notice_.write(Logger::Level::warning, "Renderer", "Text metrics exceed the configured layout bounds, raster skipped.");
+        char diagnostic[320]{};
+        std::snprintf(
+            diagnostic,
+            sizeof(diagnostic),
+            "Text metrics exceed layout bounds, wrap=%u, width=%.3f, width_with_spaces=%.3f, max_width=%.3f, height=%.3f, max_height=%.3f, font_size=%.3f.",
+            static_cast<unsigned>(style.wrap),
+            static_cast<double>(visible_width),
+            static_cast<double>(metrics.widthIncludingTrailingWhitespace),
+            static_cast<double>(style.max_width),
+            static_cast<double>(metrics.height),
+            static_cast<double>(style.max_height),
+            static_cast<double>(style.font_size));
+        raster_notice_.write(Logger::Level::warning, "Renderer", diagnostic);
         return {};
     }
 
