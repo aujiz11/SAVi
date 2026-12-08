@@ -60,15 +60,22 @@ add_subdirectory(src/samp)
 savi_target_settings(savi_samp)
 
 set(SAVI_SOURCES
-    src/runtime.cpp src/config.cpp src/logger.cpp src/client.cpp
+    src/runtime.cpp src/config.cpp src/logger.cpp
     src/common/scope_exit.hpp src/common/types.hpp
-    src/text.cpp src/renderer.cpp
-    src/unicode_chat.cpp src/unicode_input.cpp src/unicode_labels.cpp src/unicode_dialog.cpp)
+
+    src/client/client.cpp src/client/chat.cpp src/client/input.cpp
+    src/client/dialog.cpp src/client/drawing.cpp
+
+    src/unicode/text.cpp src/unicode/style.cpp
+    src/unicode/renderer.cpp src/unicode/win32_text.cpp src/unicode/labels.cpp
+    src/unicode/chat/feature.cpp src/unicode/chat/history.cpp
+    src/unicode/input/feature.cpp src/unicode/input/buffer.cpp
+    src/unicode/dialog/feature.cpp src/unicode/dialog/model.cpp)
 
 add_library(savi MODULE src/plugin.cpp ${SAVI_SOURCES} src/savi.def
     "${CMAKE_CURRENT_BINARY_DIR}/generated/version.rc")
 savi_target_settings(savi)
-target_include_directories(savi PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_include_directories(savi PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(savi PRIVATE SAVi::samp minhook d3d9 dwrite d2d1 windowscodecs ole32 bcrypt shell32 imm32)
 set_target_properties(savi PROPERTIES OUTPUT_NAME "SAVi" PREFIX "" SUFFIX ".asi")
 
