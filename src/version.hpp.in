@@ -13,6 +13,7 @@
 
 namespace SAVi {
 
+// CMake substitutes the configured project version
 inline constexpr char version[] = "@PROJECT_VERSION@";
 
 } // namespace SAVi

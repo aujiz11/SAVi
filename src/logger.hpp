@@ -23,9 +23,7 @@ enum class Level {
     error
 };
 
-bool initialize() noexcept;
-void write(Level level, const char* component, const char* message) noexcept;
-void write_code(Level level, const char* component, const char* message, U32 code) noexcept;
+// One-time diagnostics
 
 class OnceNotice {
     public:
@@ -35,5 +33,11 @@ class OnceNotice {
     private:
     std::atomic_flag reported_ = ATOMIC_FLAG_INIT;
 };
+
+// Session initialization and log records
+
+bool initialize() noexcept;
+void write(Level level, const char* component, const char* message) noexcept;
+void write_code(Level level, const char* component, const char* message, U32 code) noexcept;
 
 } // namespace SAVi::Logger

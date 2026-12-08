@@ -10,13 +10,16 @@
 */
 
 #include "runtime.hpp"
+
 #include "config.hpp"
-#include "client.hpp"
-#include "unicode_chat.hpp"
-#include "unicode_input.hpp"
-#include "unicode_labels.hpp"
-#include "unicode_dialog.hpp"
+#include "client/client.hpp"
+#include "client/session.hpp"
+#include "unicode/chat/feature.hpp"
+#include "unicode/input/feature.hpp"
+#include "unicode/labels.hpp"
+#include "unicode/dialog/feature.hpp"
 #include "logger.hpp"
+
 #include <atomic>
 #include <array>
 #include <cstdio>
@@ -24,10 +27,9 @@
 #include <utility>
 
 namespace SAVi {
-
 namespace {
 
-std::atomic_flag initialization_started = ATOMIC_FLAG_INIT;
+// Feature ownership and native session wiring
 
 struct PluginRuntime {
     const Config::Options options;
@@ -37,6 +39,7 @@ struct PluginRuntime {
     UnicodeInput::Feature input;
     UnicodeLabels::Feature labels;
     UnicodeDialog::Feature dialog;
+
     explicit PluginRuntime(Config::Options configured)
         : options(std::move(configured)), session(options), chat(session, rendering, options.locale),
           input(session, session.input_binding, rendering, options.locale), labels(session, rendering, options.locale),
@@ -49,8 +52,13 @@ struct PluginRuntime {
     }
 };
 
+std::atomic_flag initialization_started = ATOMIC_FLAG_INIT;
+
+// Bootstrap diagnostics
+
 void log_feature(const char* name, const Client::FeatureReport& report) noexcept {
     const char* state = "disabled";
+
     switch (report.state) {
     case Client::FeatureState::active:
         state = "active";
@@ -64,6 +72,7 @@ void log_feature(const char* name, const Client::FeatureReport& report) noexcept
     default:
         break;
     }
+
     char message[256]{};
     std::snprintf(message, sizeof(message), "Feature %s, %s.", state, report.reason);
     Logger::write(report.state == Client::FeatureState::failed ? Logger::Level::warning : Logger::Level::info, name, message);
@@ -97,6 +106,8 @@ void log_client_observation(const SAVi::Client::Observation& observed) noexcept 
 
 } // namespace
 
+// Deferred initialization and publication
+
 void initialize(HINSTANCE module) noexcept {
     if (initialization_started.test_and_set(std::memory_order_relaxed)) {
         return;
@@ -119,6 +130,7 @@ void initialize(HINSTANCE module) noexcept {
         if (candidate->session.published) {
             candidate.release();
         }
+
         SAVi::Logger::write(
             SAVi::Logger::Level::info, "Bootstrap", unicode_is_active ? "Unicode plugin activated." : "Unicode plugin inactive, native paths retained.");
         SAVi::Logger::write(SAVi::Logger::Level::info, "Bootstrap", "Initialization finished.");

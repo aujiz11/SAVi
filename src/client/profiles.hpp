@@ -1,0 +1,340 @@
+/*
+ * SAVi - An ASI add-on for San Andreas Multiplayer
+ * https://github.com/aujiz11/SAVi
+ *
+ * Copyright (c) 2026 Le Tuan Kiet (Aujiz)
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * You may redistribute and modify this file under the terms of the
+ * GNU General Public License, version 2. See LICENSE for the full terms.
+*/
+
+#pragma once
+
+#include "common/types.hpp"
+#include <windows.h>
+#include <array>
+
+namespace SAVi::Client::Profiles {
+
+struct NativeSite {
+    UPtr rva;
+    ByteArray<8> bytes;
+};
+
+namespace DlR1 {
+
+// DL-R1 image profile
+
+inline constexpr DWORD dl_timestamp = 0x5a6a3130;
+inline constexpr DWORD dl_image_size = 0x2be000;
+inline constexpr DWORD dl_entry_rva = 0xfdb60;
+
+// Font and device sites
+
+inline constexpr UPtr font_description_rva = 0x737c0;
+inline constexpr UPtr font_metrics_rva = 0x737e0;
+inline constexpr UPtr little_draw_rva = 0x6af20;
+inline constexpr UPtr fonts_lost_rva = 0x6abc0;
+inline constexpr UPtr fonts_reset_rva = 0x6ac00;
+
+inline constexpr ByteArray<16> fonts_lost_bytes = {0x56, 0x8b, 0xf1, 0x8b, 0x06, 0x8b, 0x08, 0x50, 0xff, 0x51, 0x40, 0x8b, 0x46, 0x04, 0x8b, 0x10};
+inline constexpr ByteArray<16> fonts_reset_bytes = {0x56, 0x8b, 0xf1, 0x8b, 0x06, 0x8b, 0x08, 0x50, 0xff, 0x51, 0x44, 0x8b, 0x46, 0x04, 0x8b, 0x10};
+inline constexpr ByteArray<16> font_description_bytes = {0x8b, 0x44, 0x24, 0x04, 0x8b, 0x40, 0x04, 0x8b, 0x08, 0x89, 0x44, 0x24, 0x04, 0xff, 0x61, 0x14};
+inline constexpr ByteArray<16> font_metrics_bytes = {0x8b, 0x44, 0x24, 0x04, 0x8b, 0x40, 0x04, 0x8b, 0x08, 0x89, 0x44, 0x24, 0x04, 0xff, 0x61, 0x1c};
+inline constexpr ByteArray<16> little_draw_bytes = {0x51, 0x56, 0x57, 0x8b, 0x7c, 0x24, 0x14, 0x85, 0xff, 0x8b, 0xf1, 0x0f, 0x84, 0x56, 0x01, 0x00};
+
+// Chat sites and field offsets
+
+inline constexpr UPtr chat_render_rva = 0x673b0;
+inline constexpr UPtr chat_add_rva = 0x67650;
+inline constexpr UPtr chat_entry_rva = 0x66ee0;
+inline constexpr UPtr chat_direct_call_rva = 0x67927;
+inline constexpr UPtr chat_cached_call_rva = 0x67a3d;
+inline constexpr UPtr chat_direct_return_rva = 0x6792c;
+inline constexpr UPtr chat_cached_return_rva = 0x67a42;
+inline constexpr UPtr scrollbar_position_offset = 0x8e;
+inline constexpr UPtr chat_message_rva = 0x67be0;
+inline constexpr UPtr chat_prepare_rva = 0xb5c40;
+
+inline constexpr ByteArray<14> chat_render_bytes = {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8, 0x83, 0xec, 0x70, 0x53, 0x55, 0x56, 0x8b, 0xf1};
+inline constexpr ByteArray<16> chat_add_bytes = {0x55, 0x56, 0x8b, 0xe9, 0x57, 0x8d, 0xbd, 0x32, 0x01, 0x00, 0x00, 0x8d, 0xb5, 0x2e, 0x02, 0x00};
+inline constexpr ByteArray<15> chat_entry_bytes = {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8, 0x81, 0xec, 0x0c, 0x02, 0x00, 0x00, 0x53, 0x8b, 0xd9};
+inline constexpr ByteArray<5> chat_direct_call_bytes = {0xe8, 0x84, 0xfa, 0xff, 0xff};
+inline constexpr ByteArray<5> chat_cached_call_bytes = {0xe8, 0x6e, 0xf9, 0xff, 0xff};
+
+// Label sites
+
+inline constexpr UPtr label_draw_rva = 0x6b6d0;
+inline constexpr UPtr label_begin_rva = 0x6b6b0;
+inline constexpr UPtr label_end_rva = 0x6b6c0;
+inline constexpr UPtr label_font_call_rva = 0x6b821;
+inline constexpr UPtr label_font_return_rva = 0x6b826;
+
+inline constexpr ByteArray<11> label_draw_bytes = {0x83, 0xec, 0x64, 0x53, 0x56, 0x57, 0x8b, 0xf9, 0x83, 0x3f, 0x00};
+inline constexpr ByteArray<16> label_begin_bytes = {0x8b, 0x41, 0x04, 0x85, 0xc0, 0x74, 0x08, 0x8b, 0x08, 0x6a, 0x10, 0x50, 0xff, 0x51, 0x20, 0xc3};
+inline constexpr ByteArray<14> label_end_bytes = {0x8b, 0x41, 0x04, 0x85, 0xc0, 0x74, 0x06, 0x8b, 0x08, 0x50, 0xff, 0x51, 0x2c, 0xc3};
+inline constexpr ByteArray<5> label_font_call_bytes = {0xe8, 0xfa, 0xf6, 0xff, 0xff};
+
+// Window and input sites
+
+inline constexpr UPtr input_open_rva = 0x68ec0;
+inline constexpr UPtr input_close_rva = 0x68fc0;
+inline constexpr UPtr input_process_rva = 0x69410;
+inline constexpr UPtr input_recall_up_rva = 0x69070;
+inline constexpr UPtr input_recall_down_rva = 0x690e0;
+inline constexpr UPtr input_refresh_rva = 0x61940;
+inline constexpr UPtr edit_message_rva = 0x88da0;
+inline constexpr UPtr edit_render_rva = 0x8ee80;
+inline constexpr UPtr edit_set_wide_rva = 0x9b9a0;
+inline constexpr UPtr default_command_rva = 0x67f50;
+inline constexpr UPtr native_window_proc_rva = 0x610d0;
+
+inline constexpr UPtr edit_buffer_offset = 0x4d;
+inline constexpr UPtr edit_caret_offset = 0x119;
+inline constexpr UPtr edit_anchor_offset = 0x11e;
+
+inline constexpr std::array input_sites = {
+    NativeSite{native_window_proc_rva + 5, {0x83, 0xec, 0x10, 0x83, 0xf8, 0x0a, 0x76, 0x08}},
+    NativeSite{input_open_rva, {0x83, 0xec, 0x10, 0x56, 0x8b, 0xf1, 0x8b, 0x86}},
+    NativeSite{input_close_rva, {0x56, 0x8b, 0xf1, 0x8b, 0x86, 0xe0, 0x14, 0x00}},
+    NativeSite{input_process_rva, {0x81, 0xec, 0x88, 0x00, 0x00, 0x00, 0x56, 0x8b}},
+    NativeSite{input_recall_up_rva, {0x56, 0x8b, 0xf1, 0x8b, 0x8e, 0xf4, 0x1a, 0x00}},
+    NativeSite{input_recall_down_rva, {0x56, 0x8b, 0xf1, 0x8b, 0x86, 0xf0, 0x1a, 0x00}},
+    NativeSite{input_refresh_rva, {0x56, 0x8b, 0x35, 0x1c, 0x7c, 0xc9, 0x00, 0x85}},
+    NativeSite{edit_message_rva, {0x56, 0x8b, 0xf1, 0x8a, 0x46, 0x3c, 0x84, 0xc0}},
+    NativeSite{edit_render_rva, {0x83, 0xec, 0x2c, 0x56, 0x8b, 0xf1, 0x8a, 0x46}},
+    NativeSite{edit_set_wide_rva, {0x53, 0x8b, 0x5c, 0x24, 0x08, 0x56, 0x57, 0x53}},
+    NativeSite{0x69340, {0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x6a, 0xff}},
+    NativeSite{0x69150, {0x53, 0x55, 0x56, 0x57, 0x8b, 0xf9, 0x8b, 0x87}},
+    NativeSite{0x5860, {0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x6a, 0xff}},
+};
+
+inline constexpr ByteArray<8> default_command_bytes = {0xa1, 0, 0, 0, 0, 0x85, 0xc0, 0x74};
+
+inline constexpr ByteArray<8> window_proc_bytes = {0xa1, 0, 0, 0, 0, 0x83, 0xec, 0x10};
+
+inline constexpr ByteArray<8> input_refresh_bytes = {0x56, 0x8b, 0x35, 0x1c, 0x7c, 0xc9, 0x00, 0x85};
+
+inline constexpr ByteArray<8> chat_message_bytes = {0x56, 0x8b, 0x74, 0x24, 0x0c, 0x8b, 0xc6, 0x57};
+
+inline constexpr ByteArray<8> chat_prepare_bytes = {0x55, 0x8b, 0xec, 0x81, 0xec, 0x04, 0x08, 0x00};
+
+inline constexpr ByteArray<8> chat_text_bytes = {0x8b, 0x44, 0x24, 0x04, 0x80, 0x38, 0x00, 0x74};
+
+inline constexpr UPtr netgame_pointer_rva = 0x2aca24;
+
+inline constexpr UPtr window_state_pointer_rva = 0x2aca60;
+
+inline constexpr UPtr fonts_pointer_rva = 0x2aca2c;
+
+inline constexpr UPtr input_pointer_rva = 0x2aca14;
+
+inline constexpr UPtr dialog_pointer_rva = 0x2ac9e0;
+
+inline constexpr UPtr scoreboard_pointer_rva = 0x2ac9dc;
+
+inline constexpr UPtr chat_text_rva = 0x66e90;
+
+inline constexpr UPtr dialog_show_rva = 0x6fa50;
+
+inline constexpr UPtr dialog_hide_rva = 0x6f2a0;
+
+inline constexpr UPtr dialog_draw_rva = 0x6f2d0;
+
+inline constexpr UPtr dialog_recalc_rva = 0x6ef40;
+
+inline constexpr UPtr dialog_close_rva = 0x700d0;
+
+inline constexpr UPtr dialog_width_rva = 0x6f120;
+
+inline constexpr UPtr dialog_font_rva = 0x73680;
+
+inline constexpr UPtr dialog_edit_text_rva = 0x850d0;
+
+inline constexpr UPtr dialog_list_item_rva = 0x8a440;
+
+inline constexpr UPtr dialog_edit_render_rva = 0x90230;
+
+inline constexpr UPtr dialog_font_node_rva = 0x86b40;
+
+inline constexpr UPtr dialog_list_recalc_rva = 0x88700;
+
+inline constexpr UPtr dialog_list_selected_rva = 0x888f0;
+
+inline constexpr UPtr dialog_edit_set_text_rva = 0x85130;
+
+namespace Dxut {
+inline constexpr UPtr edit_dialog = 0x18;
+inline constexpr UPtr edit_text_rect = 0x68;
+inline constexpr UPtr edit_colors = 0x127;
+inline constexpr UPtr edit_first_visible = 0x122;
+inline constexpr UPtr dialog_manager = 0x13a;
+inline constexpr UPtr manager_sprite = 4;
+inline constexpr UPtr dialog_font_indices = 0x152;
+inline constexpr UPtr manager_fonts = 0x14;
+inline constexpr UPtr dialog_x = 0x116;
+inline constexpr UPtr dialog_y = 0x11a;
+inline constexpr UPtr dialog_has_caption = 0x14;
+inline constexpr UPtr dialog_caption_height = 0x126;
+inline constexpr UPtr edit_focused = 6;
+inline constexpr UPtr control_width = 0x10;
+inline constexpr UPtr control_height = 0x14;
+inline constexpr UPtr control_id = 0x2c;
+inline constexpr UPtr control_x = 8;
+inline constexpr UPtr control_y = 0xc;
+inline constexpr UPtr dialog_controls = 0x15e;
+inline constexpr UPtr dialog_control_count = 0x162;
+inline constexpr UPtr list_text_rect = 0x10f;
+inline constexpr UPtr list_columns = 0x51;
+inline constexpr UPtr font_node_font = MAX_PATH;
+} // namespace Dxut
+
+namespace Dialog {
+inline constexpr UPtr device = 0;
+inline constexpr UPtr x = 4;
+inline constexpr UPtr y = 8;
+inline constexpr UPtr width = 0xc;
+inline constexpr UPtr height = 0x10;
+inline constexpr UPtr button_width = 0x14;
+inline constexpr UPtr button_height = 0x18;
+inline constexpr UPtr gui = 0x1c;
+inline constexpr UPtr list = 0x20;
+inline constexpr UPtr edit = 0x24;
+inline constexpr UPtr active = 0x28;
+inline constexpr UPtr style = 0x2c;
+inline constexpr UPtr id = 0x30;
+inline constexpr UPtr body_height = 0x3c;
+inline constexpr UPtr column_widths = 0x28d;
+inline constexpr UPtr headers = 0x89;
+inline constexpr UPtr extra_columns = 0x101;
+inline constexpr UPtr list_item_size = 0x29e;
+} // namespace Dialog
+
+inline constexpr std::array dialog_sites = {
+    NativeSite{dialog_show_rva, {0x83, 0xec, 0x10, 0x53, 0x56, 0x57, 0x8b, 0x7c}},
+    NativeSite{dialog_hide_rva, {0x56, 0x6a, 0x00, 0x8b, 0xf1, 0x8b, 0x0d, 0x3c}},
+    NativeSite{dialog_close_rva, {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8, 0x6a, 0xff}},
+    NativeSite{dialog_draw_rva, {0x83, 0xec, 0x14, 0x53, 0x55, 0x56, 0x57, 0x8b}},
+    NativeSite{dialog_recalc_rva, {0x83, 0xec, 0x10, 0x53, 0x55, 0x56, 0x8b, 0xf1}},
+    NativeSite{dialog_width_rva, {0x81, 0xec, 0x98, 0x00, 0x00, 0x00, 0x8b, 0x49}},
+    NativeSite{dialog_font_rva, {0x8b, 0x44, 0x24, 0x08, 0x85, 0xc0, 0x0f, 0x84}},
+    NativeSite{dialog_edit_text_rva, {0x8b, 0x49, 0x4d, 0x51, 0xe8, 0x87, 0xff, 0xff}},
+    NativeSite{dialog_list_item_rva, {0x8b, 0x44, 0x24, 0x04, 0x85, 0xc0, 0x7c, 0x14}},
+    NativeSite{dialog_edit_render_rva, {0x83, 0xec, 0x10, 0x56, 0x8b, 0xf1, 0x8a, 0x46}},
+    NativeSite{dialog_font_node_rva, {0x8b, 0x81, 0x3a, 0x01, 0x00, 0x00, 0x85, 0xc0}},
+    NativeSite{dialog_list_recalc_rva, {0x53, 0x55, 0x56, 0x57, 0x8b, 0xf1, 0xe8, 0x95}},
+    NativeSite{dialog_edit_set_text_rva, {0x53, 0x55, 0x56, 0x57, 0x8b, 0xf1, 0xe8, 0x65}},
+    NativeSite{dialog_list_selected_rva, {0x8b, 0x44, 0x24, 0x04, 0x83, 0xf8, 0xff, 0x7d}},
+    NativeSite{edit_render_rva, {0x83, 0xec, 0x2c, 0x56, 0x8b, 0xf1, 0x8a, 0x46}},
+    NativeSite{edit_set_wide_rva, {0x53, 0x8b, 0x5c, 0x24, 0x08, 0x56, 0x57, 0x53}},
+};
+
+} // namespace DlR1
+
+namespace Gta {
+
+inline constexpr UPtr gta_screen_width_rva = 0x817044;
+
+inline constexpr ByteArray<6> peek_call_bytes = {0xff, 0x15, 0xbc, 0x82, 0x85, 0x00};
+
+inline constexpr ByteArray<6> dispatch_call_bytes = {0xff, 0x15, 0xc0, 0x82, 0x85, 0x00};
+
+inline constexpr UPtr peek_call_rva = 0x348a57;
+
+inline constexpr UPtr dispatch_call_rva = 0x348a7c;
+
+inline constexpr UPtr peek_return_rva = 0x348a5d;
+
+inline constexpr UPtr dispatch_return_rva = 0x348a82;
+
+inline constexpr UPtr peek_import_rva = 0x4582bc;
+
+inline constexpr UPtr dispatch_import_rva = 0x4582c0;
+
+inline constexpr UPtr game_image_base = 0x400000;
+
+} // namespace Gta
+
+namespace Audio {
+
+inline constexpr UPtr audio_window_proc_rva = 0x69f00;
+
+inline constexpr UPtr audio_previous_proc_rva = 0x65ca20;
+
+inline constexpr ByteArray<24> window_entry_bytes = {
+    0x6a, 0xff, 0x68, 0, 0, 0, 0, 0x64, 0xa1, 0, 0, 0, 0, 0x50, 0x81, 0xec, 0xe4, 0x03, 0, 0, 0x53, 0x55, 0x56, 0x57};
+
+inline constexpr ByteArray<30> window_forward_bytes = {
+    0x8b, 0xac, 0x24, 0x10, 0x04, 0, 0, 0x8b, 0x84, 0x24, 0x08, 0x04, 0, 0, 0x8b, 0x0d, 0, 0, 0, 0, 0x57, 0x55, 0x53, 0x50, 0x51, 0xe9, 0x3a, 0x17, 0, 0};
+
+inline constexpr ByteArray<6> forward_call_bytes = {0xe8, 0xa2, 0xfa, 0x64, 0, 0xc3};
+
+inline constexpr ByteArray<3> forward_return_bytes = {0xc2, 0x10, 0};
+
+inline constexpr UPtr exception_handler_rva = 0xdc1d8;
+
+inline constexpr UPtr window_forward_rva = 0x69f5b;
+
+inline constexpr UPtr forward_call_rva = 0x6b6b3;
+
+inline constexpr UPtr forward_return_rva = 0x6b6d2;
+
+inline constexpr char verified_audio_hash[] = "402a2b8add67bd18c5922c5aa3d552e737fe6c6903e4b2868728ad6de1d239f4";
+
+} // namespace Audio
+
+namespace Extension136 {
+
+inline constexpr char verified_extension_hash[] = "be83a78ee0ccacd6cda1568970aec4b56660cbd40536cc76731def522b4e7c4d";
+
+inline constexpr UPtr extension_window_proc_rva = 0x3d660;
+
+inline constexpr UPtr extension_previous_proc_rva = 0xc6ffc;
+
+inline constexpr ByteArray<15> window_entry_bytes = {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf0, 0x8b, 0x0d, 0, 0, 0, 0, 0x83, 0xec, 0x38};
+
+inline constexpr ByteArray<23> window_forward_bytes = {
+    0xff, 0x75, 0x08, 0xff, 0x35, 0, 0, 0, 0, 0xff, 0x15, 0, 0, 0, 0, 0x5f, 0x5e, 0x8b, 0xe5, 0x5d, 0xc2, 0x10, 0};
+
+inline constexpr ByteArray<12> label_project_bytes = {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8, 0x83, 0xec, 0x1c, 0x8d, 0x14, 0x24};
+
+inline constexpr ByteArray<9> label_font_bytes = {0x55, 0x8b, 0xec, 0x81, 0xec, 0x84, 0x01, 0, 0};
+
+inline constexpr ByteArray<5> label_caller_bytes = {0xe8, 0x5d, 0xe9, 0xfd, 0xff};
+
+inline constexpr ByteArray<14> sprite_begin_bytes = {0x8b, 0x43, 0x0c, 0x83, 0xc4, 0x08, 0x8b, 0x08, 0x6a, 0x10, 0x50, 0xff, 0x51, 0x20};
+
+inline constexpr ByteArray<9> sprite_end_bytes = {0x8b, 0x43, 0x0c, 0x50, 0x8b, 0x08, 0xff, 0x51, 0x2c};
+
+inline constexpr ByteArray<12> dialog_entry_bytes = {0x55, 0x8b, 0xec, 0x6a, 0xff, 0x68, 0, 0, 0, 0, 0x64, 0xa1};
+
+inline constexpr UPtr window_state_rva = 0xbac80;
+
+inline constexpr UPtr window_dispatch_import_rva = 0x97228;
+
+inline constexpr UPtr window_forward_rva = 0x3ead1;
+
+inline constexpr UPtr label_project_rva = 0x44700;
+
+inline constexpr UPtr label_font_rva = 0x231b0;
+
+inline constexpr UPtr label_return_rva = 0x44853;
+
+inline constexpr UPtr label_call_rva = 0x4484e;
+
+inline constexpr UPtr sprite_begin_rva = 0x445f0;
+
+inline constexpr UPtr sprite_end_rva = 0x44682;
+
+inline constexpr UPtr dialog_body_rva = 0x334f0;
+
+inline constexpr UPtr exception_handler_rva = 0x92a2e;
+
+inline constexpr UPtr label_sprite_offset = 0xc;
+
+inline constexpr UPtr font_sprite_offset = 0x1144;
+
+} // namespace Extension136
+
+} // namespace SAVi::Client::Profiles

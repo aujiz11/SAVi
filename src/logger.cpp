@@ -10,6 +10,7 @@
 */
 
 #include "logger.hpp"
+
 #include "common/types.hpp"
 #include "version.hpp"
 
@@ -21,11 +22,8 @@
 
 namespace SAVi::Logger {
 namespace {
-// Process-lifetime session state.
 
-SRWLOCK session_lock = SRWLOCK_INIT;
-HANDLE session_file = INVALID_HANDLE_VALUE;
-bool session_open_attempted = false;
+// Preserve the caller's Win32 error state
 
 struct LastErrorScope {
     LastErrorScope() noexcept = default;
@@ -33,41 +31,61 @@ struct LastErrorScope {
     LastErrorScope& operator=(const LastErrorScope&) = delete;
 
     DWORD caller_error = GetLastError();
+
     ~LastErrorScope() noexcept {
         SetLastError(caller_error);
     }
 };
 
+// Process-lifetime session state
+
+SRWLOCK session_lock = SRWLOCK_INIT;
+HANDLE session_file = INVALID_HANDLE_VALUE;
+bool session_open_attempted = false;
+
+// Scoped ownership of the session lock
+
 struct SessionLock {
     SessionLock() noexcept {
         AcquireSRWLockExclusive(&session_lock);
     }
+
     ~SessionLock() noexcept {
         ReleaseSRWLockExclusive(&session_lock);
     }
+
     SessionLock(const SessionLock&) = delete;
     SessionLock& operator=(const SessionLock&) = delete;
 };
 
+// Session file preparation
+
 DWORD open_session_file() {
     HMODULE module = nullptr;
+
     if (!GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<const wchar_t*>(&session_file), &module)) {
         return GetLastError();
     }
+
     std::wstring log_path(32768, L'\0');
     const DWORD path_length = GetModuleFileNameW(module, log_path.data(), static_cast<DWORD>(log_path.size()));
+
     if (path_length == 0) {
         return GetLastError();
     }
+
     if (path_length >= log_path.size()) {
         return ERROR_INSUFFICIENT_BUFFER;
     }
+
     log_path.resize(path_length);
     const auto separator = log_path.find_last_of(L"\\/");
+
     if (separator == std::wstring::npos) {
         return ERROR_BAD_PATHNAME;
     }
+
     log_path.resize(separator + 1);
     log_path += L"SAVi.log";
 
@@ -110,26 +128,34 @@ std::string format_log_record(Level level, const char* component, const char* me
     std::string record = prefix.data();
     const std::string message_text = message ? message : "";
     const auto last_content_index = message_text.find_last_not_of("\r\n");
+
     if (last_content_index != std::string::npos) {
         for (Size index = 0; index <= last_content_index; ++index) {
             const char character = message_text[index];
             record += character == '\r' || character == '\n' ? ' ' : character;
         }
     }
+
     record += "\r\n";
     return record;
 }
+
 } // namespace
+
+// Session initialization and record writes
 
 bool initialize() noexcept {
     LastErrorScope caller_error;
     DWORD error = ERROR_SUCCESS;
     {
         SessionLock lock;
+
         if (session_open_attempted) {
             return session_file != INVALID_HANDLE_VALUE;
         }
+
         session_open_attempted = true;
+
         try {
             error = open_session_file();
         } catch (...) {
@@ -152,6 +178,7 @@ bool initialize() noexcept {
 
 void write(Level level, const char* component, const char* message) noexcept {
     LastErrorScope caller_error;
+
     try {
         SessionLock lock;
         const auto record = format_log_record(level, component, message);
@@ -160,11 +187,14 @@ void write(Level level, const char* component, const char* message) noexcept {
         if (session_file == INVALID_HANDLE_VALUE) {
             return;
         }
+
         DWORD bytes_written = 0;
         bool record_written = false;
+
         if (record.size() <= MAXDWORD) {
             record_written = WriteFile(session_file, record.data(), static_cast<DWORD>(record.size()), &bytes_written, nullptr) != FALSE;
         }
+
         if (record_written && bytes_written == record.size()) {
             return;
         }
@@ -184,6 +214,8 @@ void write_code(Level level, const char* component, const char* message, U32 cod
     write(level, component, diagnostic.data());
 }
 
+// One-time diagnostics
+
 void OnceNotice::write(Level level, const char* component, const char* message) noexcept {
     if (!reported_.test(std::memory_order_relaxed) && !reported_.test_and_set(std::memory_order_relaxed)) {
         Logger::write(level, component, message);
@@ -195,4 +227,5 @@ void OnceNotice::write_code(Level level, const char* component, const char* mess
         Logger::write_code(level, component, message, code);
     }
 }
+
 } // namespace SAVi::Logger

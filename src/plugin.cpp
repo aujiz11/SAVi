@@ -21,16 +21,22 @@ static_assert(sizeof(void*) == 4, "SAVi requires 32-bit pointers.");
 static_assert(_MSVC_LANG >= 202002L, "SAVi requires C++20 or later.");
 
 namespace {
+
 HINSTANCE plugin_module = nullptr;
 }
+
+// Deferred ASI entry point
 
 extern "C" void __cdecl InitializeASI() noexcept {
     SAVi::initialize(plugin_module);
 }
 
+// Retain the module handle under loader lock; initialization stays deferred
+
 BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         plugin_module = module;
     }
+
     return TRUE;
 }

@@ -12,8 +12,8 @@
 #pragma once
 
 #include "common/types.hpp"
-
-#include "text.hpp"
+#include "unicode/text.hpp"
+#include "unicode/style.hpp"
 #include "logger.hpp"
 
 #include <windows.h>
@@ -31,26 +31,9 @@
 
 namespace SAVi::Unicode {
 
-struct TextStyle {
-    std::wstring font_family = L"Segoe UI";
-    std::wstring locale = L"en-us";
-    float font_size = 18.0f;
-    float max_width = 1024.0f;
-    float max_height = 512.0f;
-    float shadow_offset = 1.0f;
-    float line_height = 0;
-    float baseline = 0;
-    float tab_stop_px = 0;
-    unsigned font_weight = 400;
-    U32 shadow_argb = 0xff000000u;
-    bool wrap = false;
-    bool centered = false;
-    bool italic = false;
-    bool outline = false;
-    bool hit_testing = false;
+// Layout and raster style
 
-    bool operator==(const TextStyle&) const = default;
-};
+// Prepared geometry, pixels and hit testing
 
 struct PreparedText {
     struct Hit {
@@ -84,8 +67,9 @@ struct PreparedText {
     Microsoft::WRL::ComPtr<IDWriteTextLayout> layout_;
 };
 
-class Renderer {
+// Shared layout, texture cache and drawing
 
+class Renderer {
     public:
     struct UploadedText {
         std::shared_ptr<const PreparedText> prepared;
@@ -105,6 +89,7 @@ class Renderer {
     std::shared_ptr<const PreparedText> prepare(const StyledText& text, const TextStyle& style) noexcept;
     std::shared_ptr<const PreparedText> measure(const StyledText& text, const TextStyle& style) noexcept;
     UploadedText upload(const StyledText& text, const TextStyle& style, IDirect3DDevice9* device) noexcept;
+
     bool draw_screen(
         const UploadedText& text, IDirect3DDevice9* device, float x, float y, RECT clip, const std::vector<RECT>& selection, const RECT* caret) noexcept;
 
@@ -148,11 +133,14 @@ class Renderer {
     Size cache_bytes_ = 0;
 };
 
+// Render-thread and device-event coordination
+
 struct RenderContext {
     Renderer renderer;
     std::atomic<DWORD> render_thread_id{0};
     std::atomic_bool device_is_lost{false};
     Logger::OnceNotice thread_notice;
+
     bool claim_thread() noexcept;
     void lost() noexcept;
     void reset() noexcept;
