@@ -343,6 +343,54 @@ static bool register_native_hooks(Session& session, HookSet& hooks) {
     return true;
 }
 
+static bool disable_native_hooks(Session& session, const HookSet& hooks) noexcept {
+    if (hooks.count == 0) {
+        return true;
+    }
+
+    bool queued = true;
+
+    for (Size i = 0; i < hooks.count; ++i) {
+        const auto& hook = hooks.entries[i];
+        const auto status = MH_QueueDisableHook(hook_address(session, hook));
+
+        if (!hook_call_succeeded(status, "MH_QueueDisableHook", hook.rva)) {
+            queued = false;
+        }
+    }
+
+    // Do not apply a partially cancelled queue: a failed entry may still request enable
+    if (queued && hook_call_succeeded(MH_ApplyQueued(), "MH_ApplyQueued(cleanup)", 0)) {
+        return true;
+    }
+
+    Logger::write(Logger::Level::warning, "Hooks", "Batch hook cleanup unavailable, attempting individual disable.");
+    bool disabled = true;
+
+    for (Size i = 0; i < hooks.count; ++i) {
+        const auto& hook = hooks.entries[i];
+        auto* target = hook_address(session, hook);
+
+        // Retry queue cancellation even for disabled hooks, MH_DisableHook alone
+        // leaves their pending enable request intact when it returns MH_ERROR_DISABLED
+        const bool queue_cancelled = hook_call_succeeded(MH_QueueDisableHook(target), "MH_QueueDisableHook(fallback)", hook.rva);
+        const auto status = MH_DisableHook(target);
+
+        // A successful state change also clears MinHook's queued enable flag.
+        if (status == MH_OK || (status == MH_ERROR_DISABLED && queue_cancelled)) {
+            continue;
+        }
+
+        if (status != MH_ERROR_DISABLED) {
+            hook_call_succeeded(status, "MH_DisableHook(fallback)", hook.rva);
+        }
+
+        disabled = false;
+    }
+
+    return disabled;
+}
+
 static bool activate_native_hooks(Session& candidate, HMODULE client_module, const HookSet& hooks) {
     bool activation_succeeded = candidate.features.labels || candidate.features.chat || candidate.features.input || candidate.features.dialog;
     candidate.published = true;
@@ -379,10 +427,8 @@ static bool activate_native_hooks(Session& candidate, HMODULE client_module, con
         activation_succeeded = hook_call_succeeded(MH_ApplyQueued(), "MH_ApplyQueued", 0);
     }
 
-    if (!activation_succeeded) {
-        for (Size i = 0; i < hooks.count; ++i) {
-            MH_DisableHook(hook_address(candidate, hooks.entries[i]));
-        }
+    if (!activation_succeeded && !disable_native_hooks(candidate, hooks)) {
+        Logger::write(Logger::Level::error, "Hooks", "Hook cleanup incomplete, published runtime and original trampolines retained.");
     }
 
     return activation_succeeded;
@@ -511,7 +557,7 @@ bool install(Session& session) noexcept {
         // if activation fails, callbacks may already hold this published state.
 
         if (!activate_native_hooks(*candidate, reference.module, hooks)) {
-            Logger::write(Logger::Level::error, "Hooks", "Hook installation failed, original paths retained.");
+            Logger::write(Logger::Level::error, "Hooks", "Hook installation failed, Unicode remains inactive.");
             return false;
         }
 
@@ -569,6 +615,14 @@ Client::Session* exchange_input_session(Client::Session* session) noexcept {
 #include "client_test_access.hpp"
 
 namespace SAVi::Fixtures {
+bool activate_hooks_for_fixture(Client::Session& session, HMODULE module, const Client::HookSet& hooks) {
+    return Client::activate_native_hooks(session, module, hooks);
+}
+
+bool disable_hooks_for_fixture(Client::Session& session, const Client::HookSet& hooks) noexcept {
+    return Client::disable_native_hooks(session, hooks);
+}
+
 HMODULE exchange_extension_module(HMODULE module) noexcept {
     const auto previous = Client::pinned_extension_module;
     Client::pinned_extension_module = module;
